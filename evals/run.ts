@@ -11,8 +11,8 @@ import { AnthropicLlm, isMatchable, MIN_FIT, normalizeRequest, StubLlm, type Llm
 
 loadEnv();
 const stub = process.argv.includes("--stub");
-if (!stub && !process.env.ANTHROPIC_API_KEY) {
-  console.error("ANTHROPIC_API_KEY is not set. Add it to .env, or run `npm run eval -- --stub` for the offline baseline.");
+if (!stub && !process.env.ANTHROPIC_API_KEY && !process.env.OPENROUTER_API_KEY) {
+  console.error("No ANTHROPIC_API_KEY or OPENROUTER_API_KEY. Add one to .env, or run `npm run eval -- --stub` for the offline baseline.");
   process.exit(1);
 }
 const llm: Llm = stub ? new StubLlm() : new AnthropicLlm();
@@ -66,6 +66,6 @@ const misses = [...nResults.filter((r) => !r.ok).map((r) => `  normalize: "${r.t
 if (misses.length) console.log(`\nmisses:\n${misses.join("\n")}`);
 
 mkdirSync(join(dir, "results"), { recursive: true });
-const out = join(dir, "results", `${new Date().toISOString().replace(/[:.]/g, "-")}-${llm.name}.json`);
+const out = join(dir, "results", `${new Date().toISOString().replace(/[:.]/g, "-")}-${llm.name.replace(/[^a-z0-9.-]/gi, "_")}.json`);
 writeFileSync(out, JSON.stringify({ model: llm.name, normalize: { accuracy: nAcc, priceAccuracy: pAcc, results: nResults }, match: { accuracy: mAcc, results: mResults } }, null, 2));
 console.log(`\nfull results: ${out}`);

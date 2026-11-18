@@ -10,12 +10,12 @@ Needs Node 20.12+ and a local Postgres (`brew services start postgresql@16`).
 
 ```bash
 npm install            # .npmrc sets legacy-peer-deps (works around an npm 11 resolver bug)
-cp .env.example .env   # add ANTHROPIC_API_KEY for real normalization/matching
+cp .env.example .env   # add ANTHROPIC_API_KEY or OPENROUTER_API_KEY for real normalization/matching
 npm run db:setup       # creates `pooled` + `pooled_test` and runs migrations
 npm run seed           # demo user + 3 pools; writes POOLED_API_KEY into .env
 ```
 
-Without `ANTHROPIC_API_KEY`, the server uses a keyword **stub** in place of `claude-haiku-5-5`. It works for a demo but is weak at telling similar products apart. Every result says which normalizer produced it (`normalized.normalizer`).
+Without `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`, the server uses a keyword **stub** in place of `claude-haiku-5-5`. It works for a demo but is weak at telling similar products apart. Every result says which normalizer produced it (`normalized.normalizer`).
 
 ## Try it
 

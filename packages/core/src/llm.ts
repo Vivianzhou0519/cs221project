@@ -6,6 +6,29 @@ import { TAXONOMY, taxonomyForPrompt } from "./taxonomy";
 import type { NormalizedRequest, PoolView } from "./types";
 
 export const LLM_MODEL = "claude-haiku-5-5";
+export const OPENROUTER_MODEL = "anthropic/claude-haiku-5.5";
+
+export interface LlmConfig {
+  provider: "anthropic" | "openrouter";
+  model: string;
+  clientOptions: ConstructorParameters<typeof Anthropic>[0];
+}
+
+/**
+ * Which backend to call. ANTHROPIC_API_KEY wins; otherwise OPENROUTER_API_KEY goes through
+ * OpenRouter's Anthropic-compatible endpoint (same SDK, same request shape). LLM_MODEL overrides.
+ */
+export function llmConfigFromEnv(env = process.env): LlmConfig | null {
+  if (env.ANTHROPIC_API_KEY)
+    return { provider: "anthropic", model: env.LLM_MODEL ?? LLM_MODEL, clientOptions: { apiKey: env.ANTHROPIC_API_KEY } };
+  if (env.OPENROUTER_API_KEY)
+    return {
+      provider: "openrouter",
+      model: env.LLM_MODEL ?? OPENROUTER_MODEL,
+      clientOptions: { baseURL: "https://openrouter.ai/api", apiKey: null, authToken: env.OPENROUTER_API_KEY },
+    };
+  return null;
+}
 
 // ---------- schemas (what the model must return) ----------
 // Structured outputs: every field required, "unknown" expressed as null.
@@ -99,17 +122,21 @@ function describePool(p: PoolView): string {
 }
 
 export class AnthropicLlm implements Llm {
-  readonly name = LLM_MODEL;
+  readonly name: string;
   private client: Anthropic;
+  private model: string;
 
-  constructor(apiKey?: string) {
-    this.client = new Anthropic(apiKey ? { apiKey } : {});
+  constructor(config: LlmConfig | null = llmConfigFromEnv()) {
+    if (!config) throw new Error("Set ANTHROPIC_API_KEY or OPENROUTER_API_KEY");
+    this.model = config.model;
+    this.name = config.model;
+    this.client = new Anthropic(config.clientOptions);
   }
 
   async normalize(input: NormalizeInput): Promise<LlmNormalizeOutput> {
     const hints = input.hints ? `\nStructured hints from the agent: ${JSON.stringify(input.hints)}` : "";
     const res = await this.client.messages.parse({
-      model: LLM_MODEL,
+      model: this.model,
       max_tokens: 4000,
       system: [{ type: "text", text: NORMALIZE_SYSTEM, cache_control: { type: "ephemeral" } }],
       output_config: { effort: "low", format: zodOutputFormat(LlmNormalizeSchema) },
@@ -128,7 +155,7 @@ export class AnthropicLlm implements Llm {
   async score(req: NormalizedRequest, candidates: PoolView[]): Promise<MatchScore[]> {
     if (candidates.length === 0) return [];
     const res = await this.client.messages.parse({
-      model: LLM_MODEL,
+      model: this.model,
       max_tokens: 4000,
       system: [{ type: "text", text: SCORE_SYSTEM, cache_control: { type: "ephemeral" } }],
       output_config: { effort: "low", format: zodOutputFormat(LlmScoreSchema) },
@@ -216,8 +243,12 @@ export class StubLlm implements Llm {
 
 /** Real model when ANTHROPIC_API_KEY is set; otherwise the labelled stub. */
 export function createLlm(): Llm {
-  if (process.env.ANTHROPIC_API_KEY) return new AnthropicLlm();
-  console.error("[pooled] ANTHROPIC_API_KEY not set — using keyword stub normalizer/scorer");
+  const config = llmConfigFromEnv();
+  if (config) {
+    console.error(`[pooled] LLM: ${config.model} via ${config.provider}`);
+    return new AnthropicLlm(config);
+  }
+  console.error("[pooled] no ANTHROPIC_API_KEY or OPENROUTER_API_KEY — using keyword stub normalizer/scorer");
   return new StubLlm();
 }
 
