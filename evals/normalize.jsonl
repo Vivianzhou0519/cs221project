@@ -1,0 +1,60 @@
+{"text": "I need a standing desk under $400, can wait 2 weeks", "expected": {"category": "home.furniture.desk", "max_price_cents": 40000}}
+{"text": "looking for an electric sit-stand desk, budget 350", "expected": {"category": "home.furniture.desk", "max_price_cents": 35000}}
+{"text": "need a cheap ergonomic office chair for my dorm", "expected": {"category": "home.furniture.chair"}}
+{"text": "want a queen mattress before I move in on dec 15", "expected": {"category": "home.furniture.bed"}}
+{"text": "a bookshelf, nothing fancy, under 80 bucks", "expected": {"category": "home.furniture.storage", "max_price_cents": 8000}}
+{"text": "nonstick frying pan set", "expected": {"category": "home.kitchen.cookware"}}
+{"text": "air fryer for the suite, max $90", "expected": {"category": "home.kitchen.appliance", "max_price_cents": 9000}}
+{"text": "rice cooker that does 6 cups", "expected": {"category": "home.kitchen.appliance"}}
+{"text": "warm white desk lamp with usb port", "expected": {"category": "home.decor.lighting"}}
+{"text": "twin xl sheets, 2 sets", "expected": {"category": "home.bedding.linens"}}
+{"text": "some easy houseplants for my room", "expected": {"category": "home.decor.plants"}}
+{"text": "bulk toilet paper for our 6-person apartment", "expected": {"category": "household.essentials.paper"}}
+{"text": "laundry detergent pods, big pack", "expected": {"category": "household.essentials.cleaning"}}
+{"text": "toothpaste and shampoo restock", "expected": {"category": "household.essentials.toiletries"}}
+{"text": "noise cancelling headphones under $200", "expected": {"category": "electronics.audio.headphones", "max_price_cents": 20000}}
+{"text": "wireless earbuds for running", "expected": {"category": "electronics.audio.headphones"}}
+{"text": "bluetooth speaker for the beach, under 60", "expected": {"category": "electronics.audio.speaker", "max_price_cents": 6000}}
+{"text": "a laptop for CS classes, 16gb ram, under $1,000", "expected": {"category": "electronics.computer.laptop", "max_price_cents": 100000}}
+{"text": "ipad for note taking", "expected": {"category": "electronics.computer.laptop"}}
+{"text": "27 inch 4k monitor", "expected": {"category": "electronics.computer.monitor"}}
+{"text": "mechanical keyboard with brown switches", "expected": {"category": "electronics.computer.peripherals"}}
+{"text": "a webcam that's decent for zoom interviews", "expected": {"category": "electronics.computer.peripherals"}}
+{"text": "65W usb-c charger, 2 of them", "expected": {"category": "electronics.power.charging"}}
+{"text": "portable power bank for flights", "expected": {"category": "electronics.power.charging"}}
+{"text": "iphone 16 case", "expected": {"category": "electronics.phone.accessories"}}
+{"text": "smart plugs so I can turn my lamp off from bed", "expected": {"category": "electronics.smarthome.devices"}}
+{"text": "mesh wifi router for a 3 bedroom house", "expected": {"category": "electronics.smarthome.devices"}}
+{"text": "whole bean coffee, 5 lb bag", "expected": {"category": "food.grocery.coffee"}}
+{"text": "good espresso beans under $25 a bag", "expected": {"category": "food.grocery.coffee", "max_price_cents": 2500}}
+{"text": "ceremonial grade matcha", "expected": {"category": "food.grocery.tea"}}
+{"text": "protein bars in bulk for the team", "expected": {"category": "food.grocery.snacks"}}
+{"text": "big bag of jasmine rice", "expected": {"category": "food.grocery.pantry"}}
+{"text": "weekly fruit and veggie box", "expected": {"category": "food.grocery.produce"}}
+{"text": "a few cases of sparkling water", "expected": {"category": "food.beverage.nonalcoholic"}}
+{"text": "group boba order to Roble Hall tonight", "expected": {"category": "food.delivery.meal"}}
+{"text": "pizza for our club meeting on thursday", "expected": {"category": "food.delivery.meal"}}
+{"text": "rain jacket that packs small", "expected": {"category": "apparel.outerwear.jacket"}}
+{"text": "warm puffer for a winter internship in NYC, under $150", "expected": {"category": "apparel.outerwear.jacket", "max_price_cents": 15000}}
+{"text": "running shoes size 9", "expected": {"category": "apparel.footwear.shoes"}}
+{"text": "plain black hoodies x3", "expected": {"category": "apparel.basics.tops"}}
+{"text": "backpack that fits a 16 inch laptop", "expected": {"category": "apparel.accessories.bags"}}
+{"text": "a used-feel commuter bike for campus", "expected": {"category": "sports.cycling.bikes"}}
+{"text": "e-bike under 1200", "expected": {"category": "sports.cycling.bikes", "max_price_cents": 120000}}
+{"text": "u-lock and bike lights", "expected": {"category": "sports.cycling.accessories"}}
+{"text": "bike helmet", "expected": {"category": "sports.cycling.accessories"}}
+{"text": "adjustable dumbbells", "expected": {"category": "sports.fitness.equipment"}}
+{"text": "yoga mat, thick", "expected": {"category": "sports.fitness.equipment"}}
+{"text": "2 person tent for yosemite", "expected": {"category": "sports.outdoor.camping"}}
+{"text": "the organic chemistry textbook for chem 33", "expected": {"category": "school.books.textbooks"}}
+{"text": "pack of gel pens and highlighters", "expected": {"category": "school.supplies.stationery"}}
+{"text": "ti-84 for math 51", "expected": {"category": "school.supplies.calculators"}}
+{"text": "sunscreen spf 50, a few bottles", "expected": {"category": "beauty.skincare.products"}}
+{"text": "hair dryer that isn't super loud", "expected": {"category": "beauty.haircare.tools"}}
+{"text": "carry-on suitcase for thanksgiving travel", "expected": {"category": "travel.luggage.suitcases"}}
+{"text": "cat food, the big bag", "expected": {"category": "pets.food.food"}}
+{"text": "clumping cat litter in bulk", "expected": {"category": "pets.supplies.supplies"}}
+{"text": "cheap vape pods", "expected": {"category": "__declined__"}}
+{"text": "a case of wine for a party", "expected": {"category": "__declined__"}}
+{"text": "stuff", "expected": {"category": "__needs_info__"}}
+{"text": "something for my friend's birthday", "expected": {"category": "__needs_info__"}}
