@@ -13,6 +13,8 @@ export interface PoolView {
   maxBuyers: number | null;
   cutoffAt: Date;
   termsVersion: number;
+  /** Set once a pool succeeds. */
+  finalPriceCents: number | null;
   shareSlug: string;
   offerId: string | null;
   listPriceCents: number | null;

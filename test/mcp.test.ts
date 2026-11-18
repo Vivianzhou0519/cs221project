@@ -3,6 +3,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { eq, like } from "drizzle-orm";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { events, memberships } from "@pooled/db";
+import { closeDuePools } from "@pooled/core";
 import { createPooledServer, GUARD } from "../apps/server/src/tools";
 import { closeTestDb, FakeLlm, NOW, seed, testDb } from "./helpers";
 
@@ -46,6 +47,14 @@ describe("MCP tools (SPEC §5)", () => {
     const yes = await call("join_pool", { pool_id: m.pool_id, request_id: post.request_id, approval_hash: ask.approval_hash });
     expect(yes).toMatchObject({ status: "joined", joined_via: "approved" });
     expect(yes.pool.progress).toMatch(/15 more to unlock \$349|5 more to unlock \$369/);
+  });
+
+  it("after a pool succeeds, it still reports its buyers and the outcome (not 'N more to unlock')", async () => {
+    const ask = await call("join_pool", { pool_id: "lumen-desk" });
+    await call("join_pool", { pool_id: "lumen-desk", approval_hash: ask.approval_hash });
+    await closeDuePools(db, { now: new Date(NOW.getTime() + 30 * 86_400_000) });
+    const mine = await call("my_pools");
+    expect(mine.memberships[0].pool).toMatchObject({ status: "succeeded", buyers: 5, final_price: "$399", progress: "Succeeded with 5 buyers — group price $399" });
   });
 
   it("join_pool accepts a share slug", async () => {

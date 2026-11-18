@@ -2,7 +2,7 @@ import { and, eq, gt, like, lte, or } from "drizzle-orm";
 import { pools, type DbOrTx } from "@pooled/db";
 import type { Llm } from "./llm";
 import { loadPoolViews } from "./pools";
-import { formatCents, savingsPct, shipsTo, tierProgress, type TierProgress } from "./pricing";
+import { formatCents, priceAt, savingsPct, shipsTo, tierProgress, type TierProgress } from "./pricing";
 import { branchOf } from "./taxonomy";
 import type { NormalizedRequest, PoolView } from "./types";
 
@@ -76,6 +76,23 @@ export async function scoreCandidates(llm: Llm, req: NormalizedRequest, candidat
     .sort((a, b) => b.fit - a.fit || b.savingsPct - a.savingsPct);
 }
 
+/** For pools no longer open, progress describes the outcome instead of "N more to unlock". */
+function closedLabel(pool: PoolView & { finalPriceCents?: number | null }): string | null {
+  switch (pool.status) {
+    case "open":
+      return null;
+    case "closing":
+      return `Closed with ${pool.buyers} buyers — finalizing`;
+    case "succeeded":
+    case "fulfilled":
+      return `Succeeded with ${pool.buyers} buyers — group price ${formatCents(pool.finalPriceCents ?? priceAt(pool.tiers, pool.buyers))}`;
+    case "failed":
+      return `Didn't reach ${pool.minBuyers} buyers by the cutoff — nobody pays`;
+    default:
+      return `Pool ${pool.status}`;
+  }
+}
+
 /** Agent-facing shape for a pool (cents + formatted strings). */
 export function presentPool(pool: PoolView) {
   const prog = tierProgress(pool.tiers, pool.buyers);
@@ -98,10 +115,12 @@ export function presentPool(pool: PoolView) {
     buyers: pool.buyers,
     min_buyers: pool.minBuyers,
     unlocked: prog.unlocked,
+    final_price_cents: pool.finalPriceCents,
+    final_price: pool.finalPriceCents != null ? formatCents(pool.finalPriceCents) : null,
     next_tier: prog.nextTier
       ? { ...prog.nextTier, price: formatCents(prog.nextTier.priceCents) }
       : null,
-    progress: prog.label,
+    progress: closedLabel(pool) ?? prog.label,
     tiers: pool.tiers.map((t) => ({ min_buyers: t.minBuyers, price_cents: t.priceCents, price: formatCents(t.priceCents) })),
     cutoff_at: pool.cutoffAt.toISOString(),
   };

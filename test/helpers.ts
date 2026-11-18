@@ -61,6 +61,7 @@ export function pool(overrides: Partial<PoolView> = {}): PoolView {
     maxBuyers: null,
     cutoffAt: new Date(NOW.getTime() + 10 * DAY),
     termsVersion: 1,
+    finalPriceCents: null,
     shareSlug: "desk",
     offerId: null,
     listPriceCents: 49_900,

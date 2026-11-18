@@ -44,7 +44,7 @@ type Cand = { id: string; title: string; description: string; category: string; 
 const mCases = readJsonl("match.jsonl") as { request: string; candidates: Cand[]; expected: string }[];
 const toView = (c: Cand): PoolView => ({
   id: c.id, title: c.title, description: c.description || null, mode: "code", category: c.category, location: null, status: "open",
-  minBuyers: c.tiers[0]![0], maxBuyers: null, cutoffAt: new Date("2026-12-01T00:00:00Z"), termsVersion: 1, shareSlug: c.id,
+  minBuyers: c.tiers[0]![0], maxBuyers: null, cutoffAt: new Date("2026-12-01T00:00:00Z"), termsVersion: 1, finalPriceCents: null, shareSlug: c.id,
   offerId: null, listPriceCents: c.list_price_cents, shipRegions: ["US"], productUrl: null, imageUrl: null,
   tiers: c.tiers.map(([minBuyers, priceCents]) => ({ minBuyers, priceCents })), buyers: 0,
 });

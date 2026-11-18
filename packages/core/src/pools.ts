@@ -50,7 +50,8 @@ export async function loadPoolViews(db: DbOrTx, where?: SQL): Promise<PoolView[]
   const counts = await db
     .select({ poolId: memberships.poolId, n: sql<number>`count(*)::int` })
     .from(memberships)
-    .where(and(inArray(memberships.poolId, poolIds), eq(memberships.status, "joined")))
+    // `succeeded` members (code issued / card captured) still count after the pool closes.
+    .where(and(inArray(memberships.poolId, poolIds), inArray(memberships.status, ["joined", "succeeded"])))
     .groupBy(memberships.poolId);
   const countBy = new Map(counts.map((c) => [c.poolId, c.n]));
 
@@ -70,6 +71,7 @@ export async function loadPoolViews(db: DbOrTx, where?: SQL): Promise<PoolView[]
       maxBuyers: pool.maxBuyers,
       cutoffAt: pool.cutoffAt,
       termsVersion: pool.termsVersion,
+      finalPriceCents: pool.finalPriceCents,
       shareSlug: pool.shareSlug,
       offerId: pool.offerId,
       listPriceCents: offer?.listPriceCents ?? null,
