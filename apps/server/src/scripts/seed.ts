@@ -12,7 +12,7 @@ import { buildApproval, createApiKey, loadPoolView } from "@pooled/core";
 const DAY = 86_400_000;
 
 export async function resetDb(db: Db) {
-  await db.execute(sql`truncate events, codes, memberships, requests, tiers, pools, offers, merchants, mandates, api_keys, users restart identity cascade`);
+  await db.execute(sql`truncate events, run_members, runs, codes, memberships, requests, tiers, pools, offers, merchants, mandates, api_keys, users restart identity cascade`);
 }
 
 interface OfferSeed {

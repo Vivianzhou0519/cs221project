@@ -45,6 +45,9 @@ export const users = pgTable("users", {
   name: text("name"),
   verifiedAt: ts("verified_at"),
   zip: text("zip"),
+  // Grocery runs: where the user lives (dorm/building) and how others pay them back.
+  building: text("building"),
+  venmo: text("venmo"),
   createdAt: createdAt(),
 });
 
@@ -213,7 +216,64 @@ export const events = pgTable(
   (t) => [index("events_type_ts_idx").on(t.type, t.ts)],
 );
 
+// ---------- grocery runs ----------
+// A run = one shared grocery order for one building, from one store, with one organizer who
+// checks out (on Instacart, via Claude's Instacart connector) and is paid back by the others.
+export const runStatus = pgEnum("run_status", ["open", "closed", "canceled", "settled"]);
+export const runMemberStatus = pgEnum("run_member_status", ["joined", "left"]);
+
+export const runs = pgTable(
+  "runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    slug: text("slug").notNull(),
+    store: text("store").notNull(),
+    building: text("building").notNull(),
+    note: text("note"),
+    cutoffAt: ts("cutoff_at").notNull(),
+    minMembers: integer("min_members").notNull().default(2),
+    status: runStatus("status").notNull().default("open"),
+    organizerUserId: uuid("organizer_user_id")
+      .notNull()
+      .references(() => users.id),
+    // Filled in by the organizer after checkout: fees + tip + tax, and unit prices per line.
+    feesCents: integer("fees_cents"),
+    linePricesJson: jsonb("line_prices_json"),
+    reminderSentAt: ts("reminder_sent_at"),
+    closedAt: ts("closed_at"),
+    settledAt: ts("settled_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("runs_slug_uq").on(t.slug), index("runs_status_cutoff_idx").on(t.status, t.cutoffAt)],
+);
+
+export const runMembers = pgTable(
+  "run_members",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => runs.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    // [{ name, qty, note? }] — what this member wants.
+    itemsJson: jsonb("items_json").notNull(),
+    approvalHash: text("approval_hash"),
+    status: runMemberStatus("status").notNull().default("joined"),
+    shareCents: integer("share_cents"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("run_members_active_uq").on(t.runId, t.userId).where(sql`${t.status} = 'joined'`),
+    index("run_members_user_idx").on(t.userId),
+  ],
+);
+
 export type User = typeof users.$inferSelect;
+export type Run = typeof runs.$inferSelect;
+export type RunMember = typeof runMembers.$inferSelect;
 export type Mandate = typeof mandates.$inferSelect;
 export type Offer = typeof offers.$inferSelect;
 export type Pool = typeof pools.$inferSelect;

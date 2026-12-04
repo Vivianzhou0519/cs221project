@@ -2,7 +2,25 @@
 
 Group buying for AI agents. A user's agent posts what they want to buy, Pooled matches it into a pool, and when the pool reaches its minimum by the cutoff, every member gets the group price. The full spec is in [SPEC.md](SPEC.md).
 
-**Status: M0 (core loop, local).** The MCP server runs over stdio. There are no web pages, email, Stripe or hosting yet; those come in M1 and M2.
+**Status: hosted grocery runs (live) + the M0 discount-code pools (local).**
+
+## Grocery runs (hosted)
+
+People in the same building put their items into **one Instacart order** and split the delivery fee, service fee, tax and tip.
+
+1. Sign up at **https://web-production-b49ceca6.up.railway.app** (email, name, building, optional Venmo) and get a personal connector link.
+2. In Claude: **Settings → Connectors → Add custom connector**, paste the link. Organizers also connect **Instacart** from the connector directory.
+3. Tell Claude what you need ("oat milk and eggs, is there a Pooled run in my building?"). Claude finds or starts a run and only adds your items after you approve the exact summary.
+4. At the cutoff the run closes (needs 2+ people). The organizer says "place my Pooled order"; Claude calls `get_combined_order` and fills their Instacart cart with the Instacart connector. The organizer checks out and pays.
+5. The organizer reports prices and fees (`report_total`); Pooled emails everyone what they owe (their items + an equal share of fees).
+
+Pooled never takes payment. Code: `packages/core/src/runs.ts` (logic), `apps/server/src/run-tools.ts` (Claude tools), `apps/server/src/http.ts` (sign-up page, `/mcp/:key` endpoint, `/r/:slug` status pages, once-a-minute close/reminder job), `apps/server/src/email.ts` (Resend).
+
+**Deploy (Railway):** `railway up --service web`. Variables: `DATABASE_URL=${{Postgres.DATABASE_URL}}`; optional `RESEND_API_KEY` and `EMAIL_FROM` (a sender on a domain verified in Resend) to turn email on, otherwise emails are only logged. Migrations run on start.
+
+**Local:** `npm run db:local` starts an in-memory Postgres (PGlite) on port 55432; then `TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55432/pooled_test npm test`, or `DATABASE_URL=postgres://postgres@127.0.0.1:55432/pooled npm run dev`.
+
+## M0 discount-code pools (local)
 
 ## Setup
 
