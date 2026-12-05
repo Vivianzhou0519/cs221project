@@ -10,8 +10,11 @@ import {
   closeDueRuns,
   combinedOrder,
   createApiKey,
+  distanceMeters,
+  findOpenRuns,
   joinRun,
   loadRun,
+  markPaid,
   normalizeItems,
   remindDueRuns,
   reportTotal,
@@ -181,6 +184,61 @@ describe("grocery runs", () => {
   });
 });
 
+describe("matching by distance", () => {
+  // Real-ish Stanford points: Wilbur Hall, Stern Hall (~250 m away), and Palo Alto downtown (~3 km).
+  const WILBUR = { lat: 37.4241, lng: -122.1626 };
+  const STERN = { lat: 37.4248, lng: -122.1653 };
+  const DOWNTOWN = { lat: 37.4443, lng: -122.1611 };
+
+  it("measures distance", () => {
+    const d = distanceMeters(WILBUR, STERN);
+    expect(d).toBeGreaterThan(150);
+    expect(d).toBeLessThan(350);
+    expect(distanceMeters(WILBUR, DOWNTOWN)).toBeGreaterThan(2000);
+  });
+
+  it("finds runs within the radius, closest first, using the organizer's address", async () => {
+    await db.update(users).set({ address: "Wilbur Hall, Stanford, CA", ...WILBUR }).where(eq(users.id, ana));
+    const run = await newRun();
+    expect(run).toMatchObject({ lat: WILBUR.lat, lng: WILBUR.lng, address: "Wilbur Hall, Stanford, CA" });
+
+    const near = await findOpenRuns(db, { near: STERN, now: NOW });
+    expect(near.map((r) => r.slug)).toEqual([run.slug]);
+    expect(near[0]!.distanceM).toBeGreaterThan(150);
+    expect(await findOpenRuns(db, { near: DOWNTOWN, now: NOW })).toEqual([]);
+    expect((await findOpenRuns(db, { near: DOWNTOWN, radiusM: 5000, now: NOW })).map((r) => r.slug)).toEqual([run.slug]);
+  });
+});
+
+describe("telling neighbors about a new run", () => {
+  const WILBUR = { lat: 37.4241, lng: -122.1626 };
+  const STERN = { lat: 37.4248, lng: -122.1653 };
+  const DOWNTOWN = { lat: 37.4443, lng: -122.1611 };
+
+  it("emails nearby people who haven't opted out, not the organizer or far-away people", async () => {
+    await db.update(users).set(WILBUR).where(eq(users.id, ana));
+    await db.update(users).set(STERN).where(eq(users.id, ben));
+    await db.update(users).set(DOWNTOWN).where(eq(users.id, cam));
+    const optedOut = await mkUser("dee@stanford.edu", "Dee", { ...STERN, notifyNearby: false });
+    const sameBuildingNoAddress = await mkUser("eve@stanford.edu", "Eve");
+
+    const r = await startRun(db, { userId: ana, store: "Safeway", cutoffAt: new Date(NOW.getTime() + 3 * HOUR), now: NOW, notify: outbox, publicUrl: "https://pooled.test" });
+    expect(r.status).toBe("created");
+    if (r.status !== "created") return;
+    expect(r.neighborsNotified).toBe(2);
+    expect(outbox.sent.map((m) => m.to).sort()).toEqual(["ben@stanford.edu", "eve@stanford.edu"]);
+
+    const toBen = outbox.to("ben@stanford.edu")[0]!;
+    expect(toBen.subject).toBe("Ana started a Safeway run near you");
+    expect(toBen.text).toMatch(/about \d+ m from you/);
+    expect(toBen.text).toContain(`Join Pooled run ${r.run.slug}`);
+    const token = toBen.text.match(/unsubscribe\/([A-Za-z0-9_-]+)/)![1]!;
+    expect((await db.select().from(users).where(eq(users.id, ben)))[0]!.unsubscribeToken).toBe(token);
+    void optedOut;
+    void sameBuildingNoAddress;
+  });
+});
+
 describe("MCP run tools", () => {
   async function client(userId: string) {
     const server = createRunServer({ db, userId, notify: outbox, publicUrl: "https://pooled.test", now: () => NOW });
@@ -209,6 +267,24 @@ describe("MCP run tools", () => {
     expect(await asBen("get_combined_order", { run: slug })).toMatchObject({ code: "not_organizer" });
     expect(await asAna("get_combined_order", { run: slug })).toMatchObject({ status: "preview", lines: [{ line_id: "L1", total_qty: 2 }] });
     expect((await db.select().from(events).where(eq(events.type, "mcp.call"))).length).toBeGreaterThan(0);
+  });
+
+  it("supports other services: an Uber Eats run says so everywhere and tells Claude its connector can't fill a cart", async () => {
+    const asAna = await client(ana);
+    const asBen = await client(ben);
+    const started = await asAna("start_run", { service: "uber_eats", store: "Sweetgreen", closes_at: new Date(NOW.getTime() + 3 * HOUR).toISOString() });
+    expect(started).toMatchObject({ status: "created", run: { service: "Uber Eats", store: "Sweetgreen" } });
+    const slug = started.run.run;
+
+    const ask = await asBen("join_run", { run: slug, items: [{ name: "Harvest bowl", qty: 1 }] });
+    expect(ask.approval_summary).toContain("one Uber Eats order");
+    await asBen("join_run", { run: slug, items: [{ name: "Harvest bowl", qty: 1 }], approval_hash: ask.approval_hash });
+    await asAna("join_run", { run: slug, items: [{ name: "Kale caesar", qty: 1 }], approval_hash: (await asAna("join_run", { run: slug, items: [{ name: "Kale caesar", qty: 1 }] })).approval_hash });
+
+    await closeDueRuns(db, { now: new Date(NOW.getTime() + 4 * HOUR), notify: outbox });
+    expect(outbox.to("ana@stanford.edu").at(-1)!.text).toContain("can't fill a cart");
+    const order = await asAna("get_combined_order", { run: slug });
+    expect(order.instructions).toContain("can only search");
   });
 });
 
@@ -239,10 +315,79 @@ describe("HTTP app", () => {
     const c = new Client({ name: "test", version: "0" });
     await c.connect(new StreamableHTTPClientTransport(new URL(link!)));
     const tools = (await c.listTools()).tools.map((t) => t.name).sort();
-    expect(tools).toEqual(["cancel_run", "find_runs", "get_combined_order", "join_run", "leave_run", "my_runs", "report_total", "start_run", "update_profile"]);
+    expect(tools).toEqual(["cancel_run", "find_runs", "get_combined_order", "join_run", "leave_run", "mark_paid", "my_runs", "report_total", "start_run", "update_profile"]);
     const mine = (await c.callTool({ name: "my_runs", arguments: {} })) as { content: { text: string }[] };
     expect(JSON.parse(mine.content[0]!.text).profile).toMatchObject({ name: "Taylor", building: "Toyon Hall" });
     await c.close();
+  });
+
+  it("stores the exact address and coordinates picked from the address lookup", async () => {
+    await fetch(`${base}/signup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ email: "dee@stanford.edu", name: "Dee", building: "Wilbur Hall", address: "658 Escondido Rd, Stanford, CA 94305, USA", lat: "37.4241", lng: "-122.1626", place_id: "ChIJtest" }),
+    });
+    const [dee] = await db.select().from(users).where(eq(users.email, "dee@stanford.edu"));
+    expect(dee).toMatchObject({ building: "Wilbur Hall", address: "658 Escondido Rd, Stanford, CA 94305, USA", lat: 37.4241, lng: -122.1626, placeId: "ChIJtest" });
+  });
+
+  it("saves the neighbor-email choice at sign-up, and the unsubscribe link turns it off", async () => {
+    const signup = (email: string, extra: Record<string, string>) =>
+      fetch(`${base}/signup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ email, name: "X", building: "Wilbur Hall", ...extra }),
+      });
+    await signup("yes@stanford.edu", { notify_nearby: "1" });
+    await signup("no@stanford.edu", {});
+    const get = async (email: string) => (await db.select().from(users).where(eq(users.email, email)))[0]!;
+    expect((await get("yes@stanford.edu")).notifyNearby).toBe(true);
+    expect((await get("no@stanford.edu")).notifyNearby).toBe(false);
+
+    await db.update(users).set({ unsubscribeToken: "tok_abcdefghijkl" }).where(eq(users.email, "yes@stanford.edu"));
+    const page = await fetch(`${base}/unsubscribe/tok_abcdefghijkl`);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain("No more neighbor emails");
+    expect((await get("yes@stanford.edu")).notifyNearby).toBe(false);
+    expect((await fetch(`${base}/unsubscribe/tok_notarealtoken`)).status).toBe(404);
+  });
+
+  it("only loads the Google address lookup when a key is configured", async () => {
+    expect(await (await fetch(`${base}/`)).text()).not.toContain("maps.googleapis.com");
+    const withKey = createServer(createApp({ db, notify: outbox, mapsKey: "test-key", now: () => NOW }));
+    await new Promise<void>((r) => withKey.listen(0, "127.0.0.1", r));
+    const html = await (await fetch(`http://127.0.0.1:${(withKey.address() as AddressInfo).port}/`)).text();
+    await new Promise<void>((r) => withKey.close(() => r()));
+    expect(html).toContain("maps.googleapis.com/maps/api/js?key=test-key");
+    expect(html).toContain("Address <span>");
+  });
+
+  it("shows a run's private totals page: items before checkout, then who owes what and who has paid", async () => {
+    const run = await newRun();
+    await join(ana, run.slug, [{ name: "Eggs", qty: 1 }]);
+    await join(ben, run.slug, [{ name: "Eggs", qty: 1 }, { name: "Oat milk", qty: 2 }]);
+    await join(cam, run.slug, [{ name: "Oat milk", qty: 1 }]);
+    const url = `${base}/t/${run.totalsToken}`;
+    let html = await (await fetch(url)).text();
+    expect(html).toContain("Who's in");
+    expect(html).toContain("2 × Oat milk");
+    expect(html).toContain("appear here after Ana checks out");
+
+    await closeDueRuns(db, { now: new Date(NOW.getTime() + 4 * HOUR), notify: outbox, publicUrl: "https://pooled.test" });
+    expect(outbox.to("ana@stanford.edu").at(-1)!.text).toContain(`https://pooled.test/t/${run.totalsToken}`);
+    await reportTotal(db, { userId: ana, runRef: run.slug, linePrices: [{ line_id: "L1", unit_price_cents: 499 }, { line_id: "L2", unit_price_cents: 550 }], feesCents: 1200, now: NOW, notify: outbox, publicUrl: "https://pooled.test" });
+    expect(outbox.to("ben@stanford.edu").at(-1)!.text).toContain(`/t/${run.totalsToken}`);
+    expect(await markPaid(db, { userId: ben, runRef: run.slug, member: "Cam", paid: true, now: NOW })).toMatchObject({ code: "not_organizer" });
+    expect(await markPaid(db, { userId: ana, runRef: run.slug, member: "ben", paid: true, now: NOW })).toMatchObject({ status: "ok", member: "Ben" });
+
+    html = await (await fetch(url)).text();
+    expect(html).toContain("Who owes what");
+    expect(html).toContain("$38.48"); // 4.99 + 15.99 + 5.50 = 26.48 groceries + 12.00 fees
+    expect(html).toContain("$4.00");
+    expect(html).toMatch(/Ben[\s\S]*\$19\.99[\s\S]*Paid Ana/);
+    expect(html).toMatch(/Cam[\s\S]*\$9\.50[\s\S]*Owes Ana/);
+    expect(html).not.toContain("@stanford.edu");
+    expect((await fetch(`${base}/t/not-a-real-totals-token`)).status).toBe(404);
   });
 
   it("rejects a bad link and shows a run's public status page", async () => {
@@ -254,5 +399,17 @@ describe("HTTP app", () => {
     expect(html).not.toContain("ana@stanford.edu");
     const key = await createApiKey(db, ana);
     expect((await fetch(`${base}/mcp/${key}`, { method: "GET" })).status).toBe(405);
+  });
+
+  it("serves the background video with byte ranges, and the logo", async () => {
+    const full = await fetch(`${base}/static/pool.mp4`, { method: "HEAD" });
+    expect(full.headers.get("content-type")).toBe("video/mp4");
+    const size = Number(full.headers.get("content-length"));
+    const part = await fetch(`${base}/static/pool.mp4`, { headers: { Range: "bytes=0-99" } });
+    expect(part.status).toBe(206);
+    expect(part.headers.get("content-range")).toBe(`bytes 0-99/${size}`);
+    expect((await part.arrayBuffer()).byteLength).toBe(100);
+    expect((await fetch(`${base}/static/logo.svg`)).headers.get("content-type")).toBe("image/svg+xml");
+    expect((await fetch(`${base}/static/../package.json`)).status).toBe(404);
   });
 });

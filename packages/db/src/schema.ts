@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   boolean,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -48,6 +49,14 @@ export const users = pgTable("users", {
   // Grocery runs: where the user lives (dorm/building) and how others pay them back.
   building: text("building"),
   venmo: text("venmo"),
+  // Exact delivery address from Google Places, used to find neighbors. Never shown publicly.
+  address: text("address"),
+  placeId: text("place_id"),
+  lat: doublePrecision("lat"),
+  lng: doublePrecision("lng"),
+  // "A neighbor started a run near you" emails, with a per-user one-click unsubscribe token.
+  notifyNearby: boolean("notify_nearby").notNull().default(true),
+  unsubscribeToken: text("unsubscribe_token").unique(),
   createdAt: createdAt(),
 });
 
@@ -228,7 +237,13 @@ export const runs = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     slug: text("slug").notNull(),
     store: text("store").notNull(),
+    // Where the order is placed: instacart | shipt | uber_eats | other (see SERVICES in core).
+    service: text("service").notNull().default("instacart"),
     building: text("building").notNull(),
+    // Delivery point (the organizer's address); members only ever see the building name + distance.
+    address: text("address"),
+    lat: doublePrecision("lat"),
+    lng: doublePrecision("lng"),
     note: text("note"),
     cutoffAt: ts("cutoff_at").notNull(),
     minMembers: integer("min_members").notNull().default(2),
@@ -240,11 +255,13 @@ export const runs = pgTable(
     feesCents: integer("fees_cents"),
     linePricesJson: jsonb("line_prices_json"),
     reminderSentAt: ts("reminder_sent_at"),
+    // Secret part of the run's private totals page link (/t/<token>), shared only with its members.
+    totalsToken: text("totals_token"),
     closedAt: ts("closed_at"),
     settledAt: ts("settled_at"),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("runs_slug_uq").on(t.slug), index("runs_status_cutoff_idx").on(t.status, t.cutoffAt)],
+  (t) => [uniqueIndex("runs_slug_uq").on(t.slug), uniqueIndex("runs_totals_token_uq").on(t.totalsToken), index("runs_status_cutoff_idx").on(t.status, t.cutoffAt)],
 );
 
 export const runMembers = pgTable(
@@ -262,6 +279,8 @@ export const runMembers = pgTable(
     approvalHash: text("approval_hash"),
     status: runMemberStatus("status").notNull().default("joined"),
     shareCents: integer("share_cents"),
+    // Set by the organizer once this member has paid them back.
+    paidAt: ts("paid_at"),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },

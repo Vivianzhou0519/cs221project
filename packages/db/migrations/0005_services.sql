@@ -1,0 +1,1 @@
+ALTER TABLE "runs" ADD COLUMN "service" text DEFAULT 'instacart' NOT NULL;

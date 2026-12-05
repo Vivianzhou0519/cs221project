@@ -8,7 +8,7 @@
  * owe. Pooled never touches money: the organizer pays Instacart, others pay the organizer back.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, gt, ilike, isNull, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gt, ilike, isNull, lte, ne, sql } from "drizzle-orm";
 import { runMembers, runs, users, type DbOrTx, type Run, type RunMember, type User } from "@pooled/db";
 import { canonicalJson } from "./approval";
 import { logEvent } from "./pools";
@@ -23,6 +23,36 @@ export interface RunItem {
   name: string;
   qty: number;
   note?: string | null;
+}
+
+// ---------- delivery services ----------
+
+/**
+ * Where a run's one order gets placed. `buildsCart` = Claude's connector for it can fill the
+ * organizer's cart; otherwise Claude hands over the list and the organizer adds it themselves.
+ */
+export const SERVICES = {
+  instacart: { label: "Instacart", connector: "Instacart", buildsCart: true, order: "one Instacart order", checkout: "on Instacart" },
+  shipt: { label: "Shipt", connector: "Shipt", buildsCart: true, order: "one Shipt order", checkout: "in Shipt" },
+  uber_eats: { label: "Uber Eats", connector: "Uber Eats", buildsCart: false, order: "one Uber Eats order", checkout: "in the Uber Eats app" },
+  other: { label: "Other", connector: null, buildsCart: false, order: "one shared order", checkout: "with the store" },
+} as const;
+export type ServiceId = keyof typeof SERVICES;
+export const SERVICE_IDS = Object.keys(SERVICES) as ServiceId[];
+
+export function serviceOf(run: { service?: string | null }) {
+  return SERVICES[(run.service ?? "instacart") as ServiceId] ?? SERVICES.instacart;
+}
+
+/** How the organizer places the order, for emails and Claude. */
+export function orderingSteps(run: { service?: string | null; slug: string; store: string }): string {
+  const svc = serviceOf(run);
+  const ask = `open Claude and say "place my Pooled order for run ${run.slug}"`;
+  if (svc.buildsCart)
+    return `To order: ${ask}, with the Pooled and ${svc.connector} connectors on. Claude will fill your ${svc.label} cart at ${run.store}; you review it and check out ${svc.checkout}.`;
+  if (svc.connector)
+    return `To order: ${ask}. ${svc.connector}'s Claude connector can find ${run.store} and the menu items, but it can't fill a cart, so you add the items and check out ${svc.checkout}.`;
+  return `To order: ${ask} to get the combined list, then order it from ${run.store} however you like and check out ${svc.checkout}.`;
 }
 
 // ---------- notifications ----------
@@ -129,11 +159,47 @@ export async function loadRun(db: DbOrTx, ref: string): Promise<RunView | null> 
   };
 }
 
-export async function findOpenRuns(db: DbOrTx, opts: { building?: string | null; now: Date }): Promise<RunView[]> {
+/** Straight-line distance in meters between two points (haversine). */
+export function distanceMeters(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+  const R = 6_371_000;
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat);
+  const dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+/** How close a run's delivery point must be to count as "nearby" (same or neighboring building). */
+export const NEARBY_METERS = 400;
+
+export interface Point {
+  lat: number;
+  lng: number;
+}
+
+/**
+ * Open runs near a point (by distance, closest first), or — when there is no point — runs whose
+ * building name matches. Each result carries distanceM when both sides have coordinates.
+ */
+export async function findOpenRuns(
+  db: DbOrTx,
+  opts: { near?: Point | null; radiusM?: number; building?: string | null; now: Date },
+): Promise<(RunView & { distanceM: number | null })[]> {
   const conds = [eq(runs.status, "open"), gt(runs.cutoffAt, opts.now)];
-  if (opts.building?.trim()) conds.push(ilike(runs.building, `%${opts.building.trim().replace(/[%_]/g, "")}%`));
-  const rows = await db.select({ id: runs.id }).from(runs).where(and(...conds)).orderBy(runs.cutoffAt).limit(20);
-  return (await Promise.all(rows.map((r) => loadRun(db, r.id)))).filter((r): r is RunView => !!r);
+  const near = opts.near;
+  if (!near && opts.building?.trim()) conds.push(ilike(runs.building, `%${opts.building.trim().replace(/[%_]/g, "")}%`));
+  const rows = await db.select().from(runs).where(and(...conds)).orderBy(runs.cutoffAt).limit(near ? 500 : 20);
+  const radius = opts.radiusM ?? NEARBY_METERS;
+  const picked = near
+    ? rows
+        .map((r) => ({ r, d: r.lat != null && r.lng != null ? distanceMeters(near, { lat: r.lat, lng: r.lng }) : null }))
+        // Runs without coordinates fall back to a building-name match.
+        .filter(({ r, d }) => (d != null ? d <= radius : !!opts.building && itemKey(r.building) === itemKey(opts.building)))
+        .sort((x, y) => (x.d ?? 0) - (y.d ?? 0))
+        .slice(0, 20)
+    : rows.map((r) => ({ r, d: null }));
+  const views = await Promise.all(picked.map(async ({ r, d }) => ({ view: await loadRun(db, r.id), d })));
+  return views.filter((v) => !!v.view).map(({ view, d }) => ({ ...view!, distanceM: d == null ? null : Math.round(d) }));
 }
 
 export async function myRuns(db: DbOrTx, userId: string): Promise<RunView[]> {
@@ -187,6 +253,7 @@ export function runApproval(run: RunView, user: User, items: RunItem[]) {
   const record = {
     run_id: run.id,
     store: run.store,
+    service: run.service,
     building: run.building,
     cutoff_at: run.cutoffAt.toISOString(),
     organizer,
@@ -199,11 +266,11 @@ export function runApproval(run: RunView, user: User, items: RunItem[]) {
   const venmo = run.organizer.venmo ? ` (Venmo ${run.organizer.venmo})` : "";
   const summary = isOrganizer
     ? `Add your own items to the ${run.store} run you organize for ${run.building}: ${itemsText(items)}. ` +
-      `It closes ${formatWhen(run.cutoffAt)}; then you place one Instacart order for everyone, pay for it, and the others pay you back.`
+      `It closes ${formatWhen(run.cutoffAt)}; then you place ${serviceOf(run).order} for everyone, pay for it, and the others pay you back.`
     : `Join the ${run.store} grocery run for ${run.building}, organized by ${organizer}. Your items: ${itemsText(items)}. ` +
-      `It closes ${formatWhen(run.cutoffAt)}. Then ${organizer} places one Instacart order for everyone and pays up front. ` +
+      `It closes ${formatWhen(run.cutoffAt)}. Then ${organizer} places ${serviceOf(run).order} for everyone and pays up front. ` +
       `You pay ${organizer} back for your items plus an equal share of the delivery fee, service fee, tax and tip${venmo}. ` +
-      `Prices are whatever Instacart charges at checkout. You can change or remove your items any time before the cutoff.`;
+      `Prices are whatever ${serviceOf(run).label === "Other" ? "the store" : serviceOf(run).label} charges at checkout. You can change or remove your items any time before the cutoff.`;
   return { record, hash, summary };
 }
 
@@ -214,12 +281,25 @@ const err = (code: string, message: string): Err => ({ status: "error", code, me
 
 export async function startRun(
   db: DbOrTx,
-  input: { userId: string; store: string; building?: string | null; cutoffAt: Date; note?: string | null; now: Date },
-): Promise<{ status: "created"; run: RunView } | Err> {
+  input: {
+    userId: string;
+    store: string;
+    building?: string | null;
+    cutoffAt: Date;
+    note?: string | null;
+    now: Date;
+    notify?: Notifier;
+    publicUrl?: string;
+    service?: ServiceId;
+  },
+): Promise<{ status: "created"; run: RunView; neighborsNotified: number } | Err> {
   const [user] = await db.select().from(users).where(eq(users.id, input.userId));
   if (!user) return err("no_user", "Unknown user.");
   const building = input.building?.trim() || user.building;
   if (!building) return err("needs_building", "Which building or dorm should this run deliver to? Pass building.");
+  // Deliver to the organizer's own address unless they named a different building.
+  const atHome = !input.building?.trim() || itemKey(input.building) === itemKey(user.building ?? "");
+  const where = atHome && user.lat != null && user.lng != null ? { address: user.address, lat: user.lat, lng: user.lng } : {};
   const store = input.store.trim();
   if (!store) return err("needs_store", "Which store? (e.g. Safeway, Costco, Trader Joe's)");
   const minMs = MIN_CUTOFF_MINUTES * 60_000;
@@ -231,13 +311,61 @@ export async function startRun(
   const slug = `${slugify(building)}-${slugify(store)}-${randomBytes(2).toString("hex")}`;
   const [run] = await db
     .insert(runs)
-    .values({ slug, store, building, note: input.note?.trim() || null, cutoffAt: input.cutoffAt, organizerUserId: user.id })
+    .values({ slug, store, service: input.service ?? "instacart", building, ...where, totalsToken: randomBytes(18).toString("base64url"), note: input.note?.trim() || null, cutoffAt: input.cutoffAt, organizerUserId: user.id })
     .returning();
   // The organizer is always a member (their item list can start empty).
   await db.insert(runMembers).values({ runId: run!.id, userId: user.id, itemsJson: [] });
   if (!user.building) await db.update(users).set({ building }).where(eq(users.id, user.id));
   await logEvent(db, "run.created", { userId: user.id, payload: { runId: run!.id, slug, store, building } });
-  return { status: "created", run: (await loadRun(db, run!.id))! };
+  const view = (await loadRun(db, run!.id))!;
+  const neighborsNotified = input.notify ? await notifyNeighbors(db, view, { notify: input.notify, publicUrl: input.publicUrl }) : 0;
+  return { status: "created", run: view, neighborsNotified };
+}
+
+/** Most neighbor emails one new run can send. */
+export const MAX_NEIGHBOR_EMAILS = 50;
+
+/**
+ * Email people who live near a new run (within NEARBY_METERS, or in the same building when
+ * either side has no exact address) and haven't opted out. Returns how many were emailed.
+ */
+export async function notifyNeighbors(db: DbOrTx, run: RunView, opts: { notify: Notifier; publicUrl?: string }): Promise<number> {
+  const candidates = await db.select().from(users).where(and(eq(users.notifyNearby, true), ne(users.id, run.organizerUserId)));
+  const inRun = new Set(run.members.map((m) => m.userId));
+  const nearby = candidates
+    .filter((u) => !inRun.has(u.id))
+    .map((u) => {
+      const d = u.lat != null && u.lng != null && run.lat != null && run.lng != null ? distanceMeters({ lat: u.lat, lng: u.lng }, { lat: run.lat, lng: run.lng }) : null;
+      const sameBuilding = !!u.building && itemKey(u.building) === itemKey(run.building);
+      return { u, d, ok: d != null ? d <= NEARBY_METERS : sameBuilding };
+    })
+    .filter((x) => x.ok)
+    .sort((a, b) => (a.d ?? 0) - (b.d ?? 0))
+    .slice(0, MAX_NEIGHBOR_EMAILS);
+
+  const org = displayName(run.organizer);
+  const msgs: Email[] = [];
+  for (const { u, d } of nearby) {
+    let token = u.unsubscribeToken;
+    if (!token) {
+      token = randomBytes(18).toString("base64url");
+      await db.update(users).set({ unsubscribeToken: token }).where(eq(users.id, u.id));
+    }
+    const where = d != null && d >= 30 ? ` (about ${Math.round(d / 10) * 10} m from you)` : "";
+    msgs.push({
+      to: u.email,
+      subject: `${org} started a ${run.store} run near you`,
+      text:
+        `Hi ${displayName(u)},\n\n${org} started a grocery run from ${run.store} for ${run.building}${where}. ` +
+        `It closes ${formatWhen(run.cutoffAt)}. Everyone's items go in ${serviceOf(run).order}, and the delivery fee, service fee and tip get split.\n\n` +
+        `Want in? Tell Claude: "Join Pooled run ${run.slug} with …" and list what you need.\n` +
+        (opts.publicUrl ? `Run details: ${opts.publicUrl}/r/${run.slug}\n` : "") +
+        (opts.publicUrl ? `\nDon't want these emails? ${opts.publicUrl}/unsubscribe/${token}\n` : ""),
+    });
+  }
+  await sendAll(opts.notify, msgs);
+  if (msgs.length) await logEvent(db, "run.neighbors_notified", { userId: run.organizerUserId, payload: { runId: run.id, count: msgs.length } });
+  return msgs.length;
 }
 
 export type JoinRunResult =
@@ -284,7 +412,7 @@ export async function joinRun(
         text:
           `Your items: ${itemsText(items)}.\n\n` +
           `The run closes ${formatWhen(r.cutoffAt)}. ${r.members.length} ${r.members.length === 1 ? "person is" : "people are"} in so far. ` +
-          `${displayName(r.organizer)} will place one Instacart order for everyone, and you'll get an email with what you owe.\n\n` +
+          `${displayName(r.organizer)} will place ${serviceOf(r).order} for everyone, and you'll get an email with what you owe.\n\n` +
           (input.publicUrl ? `Invite people in ${r.building}: ${input.publicUrl}/r/${r.slug}\n` : ""),
       },
     ]);
@@ -368,6 +496,7 @@ export async function closeDueRuns(db: DbOrTx, opts: { now: Date; notify?: Notif
       );
       continue;
     }
+    const totals = opts.publicUrl ? `\n\nRun page with everyone's items and totals: ${opts.publicUrl}/t/${await ensureTotalsToken(db, run)}` : "";
     const lines = combinedOrder(run);
     const list = lines.map((l) => `- ${l.total_qty} × ${l.name}${l.notes.length ? ` (${l.notes.join("; ")})` : ""}`).join("\n");
     await sendAll(opts.notify, [
@@ -376,9 +505,9 @@ export async function closeDueRuns(db: DbOrTx, opts: { now: Date; notify?: Notif
         subject: `Time to order: ${run.store} run for ${run.building}`,
         text:
           `Your run closed with ${run.members.length} people. The combined list:\n\n${list}\n\n` +
-          `To order: open Claude (with the Pooled and Instacart connectors on) and say "place my Pooled order for run ${run.slug}". ` +
-          `Claude will fill your Instacart cart at ${run.store}; you review it and check out on Instacart.\n` +
-          `After checkout, tell Claude the item prices and the total fees + tip + tax so Pooled can work out what everyone owes you.`,
+          `${orderingSteps(run)}\n` +
+          `After checkout, tell Claude the item prices and the total fees + tip + tax so Pooled can work out what everyone owes you.` +
+          totals,
       },
       ...run.members
         .filter((m) => m.userId !== run.organizerUserId && m.items.length > 0)
@@ -386,8 +515,8 @@ export async function closeDueRuns(db: DbOrTx, opts: { now: Date; notify?: Notif
           to: m.user.email,
           subject: `Closed: ${run.store} run for ${run.building}`,
           text:
-            `The run closed with ${run.members.length} people. ${org} is placing one Instacart order that includes your items: ${itemsText(m.items)}.\n\n` +
-            `You'll get another email with exactly what you owe ${org} once they've checked out.`,
+            `The run closed with ${run.members.length} people. ${org} is placing ${serviceOf(run).order} that includes your items: ${itemsText(m.items)}.\n\n` +
+            `You'll get another email with exactly what you owe ${org} once they've checked out.` + totals,
         })),
     ]);
   }
@@ -423,6 +552,7 @@ export async function remindDueRuns(db: DbOrTx, opts: { now: Date; notify?: Noti
 // ---------- settling up ----------
 
 export interface Settlement {
+  userId: string;
   member: string;
   is_organizer: boolean;
   items_cents: number;
@@ -446,6 +576,7 @@ export async function reportTotal(
     feesCents: number;
     now: Date;
     notify?: Notifier;
+    publicUrl?: string;
   },
 ): Promise<{ status: "settled"; run: RunView; settlements: Settlement[]; unpriced: string[] } | Err> {
   const run = await loadRun(db, input.runRef);
@@ -455,20 +586,13 @@ export async function reportTotal(
   if (run.status === "canceled") return err("canceled", "This run was canceled.");
 
   const lines = combinedOrder(run);
-  const prices = new Map(input.linePrices.map((p) => [p.line_id, p.unit_price_cents]));
   const unknown = input.linePrices.filter((p) => !lines.some((l) => l.line_id === p.line_id)).map((p) => p.line_id);
   if (unknown.length) return err("unknown_lines", `Unknown line ids: ${unknown.join(", ")}. Use the ids from get_combined_order.`);
-  const unpriced = lines.filter((l) => !prices.has(l.line_id)).map((l) => l.name);
-  const keyToLine = new Map(lines.map((l) => [itemKey(l.name), l.line_id]));
-
-  const people = run.members.filter((m) => m.items.length > 0 || m.userId === run.organizerUserId);
-  const feeShares = splitEvenly(input.feesCents, people.length);
-  const settlements: Settlement[] = [];
-  for (const [i, m] of people.entries()) {
-    const itemsCents = m.items.reduce((s, it) => s + it.qty * (prices.get(keyToLine.get(itemKey(it.name))!) ?? 0), 0);
-    const total = itemsCents + feeShares[i]!;
-    settlements.push({ member: displayName(m.user), is_organizer: m.userId === run.organizerUserId, items_cents: itemsCents, fees_share_cents: feeShares[i]!, total_cents: total });
-    await db.update(runMembers).set({ shareCents: total, updatedAt: input.now }).where(eq(runMembers.id, m.id));
+  const { settlements, unpriced } = computeSettlement(run, input.linePrices, input.feesCents);
+  const people = run.members.filter((m) => settlements.some((s) => s.userId === m.userId));
+  for (const s of settlements) {
+    const m = people.find((p) => p.userId === s.userId)!;
+    await db.update(runMembers).set({ shareCents: s.total_cents, updatedAt: input.now }).where(eq(runMembers.id, m.id));
   }
   await db
     .update(runs)
@@ -476,6 +600,7 @@ export async function reportTotal(
     .where(eq(runs.id, run.id));
   await logEvent(db, "run.settled", { userId: input.userId, payload: { runId: run.id, feesCents: input.feesCents, unpriced } });
 
+  if (input.publicUrl) await ensureTotalsToken(db, run);
   const org = displayName(run.organizer);
   const pay = run.organizer.venmo ? `Venmo ${run.organizer.venmo}` : `Pay ${org} back (${run.organizer.email})`;
   await sendAll(
@@ -489,8 +614,74 @@ export async function reportTotal(
         text:
           `${org} placed the order. Your share is ${formatCents(s.total_cents)}: ` +
           `${formatCents(s.items_cents)} for your items (${itemsText(m.items)}) plus ${formatCents(s.fees_share_cents)} as your equal share of fees, tax and tip.\n\n` +
-          `${pay}.`,
+          `${pay}.\n` +
+          (input.publicUrl ? `\nSee everyone's totals: ${totalsUrl(run, input.publicUrl)}\n` : ""),
       })),
   );
   return { status: "settled", run: (await loadRun(db, run.id))!, settlements, unpriced };
+}
+
+/**
+ * Each person's share: their items at the reported unit prices, plus an equal cut of the fees
+ * (split to the cent). Everyone with items is included, and the organizer always is.
+ */
+export function computeSettlement(
+  run: RunView,
+  linePrices: { line_id: string; unit_price_cents: number }[],
+  feesCents: number,
+): { settlements: Settlement[]; unpriced: string[]; itemsTotalCents: number } {
+  const lines = combinedOrder(run);
+  const prices = new Map(linePrices.map((p) => [p.line_id, p.unit_price_cents]));
+  const keyToLine = new Map(lines.map((l) => [itemKey(l.name), l.line_id]));
+  const unpriced = lines.filter((l) => !prices.has(l.line_id)).map((l) => l.name);
+  const people = run.members.filter((m) => m.items.length > 0 || m.userId === run.organizerUserId);
+  const feeShares = splitEvenly(feesCents, Math.max(1, people.length));
+  const settlements = people.map((m, i) => {
+    const itemsCents = m.items.reduce((s, it) => s + it.qty * (prices.get(keyToLine.get(itemKey(it.name))!) ?? 0), 0);
+    return {
+      userId: m.userId,
+      member: displayName(m.user),
+      is_organizer: m.userId === run.organizerUserId,
+      items_cents: itemsCents,
+      fees_share_cents: feeShares[i]!,
+      total_cents: itemsCents + feeShares[i]!,
+    };
+  });
+  return { settlements, unpriced, itemsTotalCents: settlements.reduce((s, x) => s + x.items_cents, 0) };
+}
+
+/** The run's private totals page. Runs made before tokens existed get one on first use. */
+export async function ensureTotalsToken(db: DbOrTx, run: RunView): Promise<string> {
+  if (run.totalsToken) return run.totalsToken;
+  const token = randomBytes(18).toString("base64url");
+  await db.update(runs).set({ totalsToken: token }).where(and(eq(runs.id, run.id), isNull(runs.totalsToken)));
+  const [row] = await db.select({ t: runs.totalsToken }).from(runs).where(eq(runs.id, run.id));
+  run.totalsToken = row!.t;
+  return row!.t!;
+}
+
+export function totalsUrl(run: Pick<Run, "totalsToken">, publicUrl: string): string {
+  return `${publicUrl}/t/${run.totalsToken}`;
+}
+
+/** Organizer marks someone as paid back (or not). `member` is a first name or display name. */
+export async function markPaid(
+  db: DbOrTx,
+  input: { userId: string; runRef: string; member: string; paid: boolean; now: Date },
+): Promise<{ status: "ok"; member: string; paid: boolean; run: RunView } | Err> {
+  const run = await loadRun(db, input.runRef);
+  if (!run) return err("not_found", "No grocery run with that id or code.");
+  if (run.organizerUserId !== input.userId) return err("not_organizer", "Only the organizer marks who has paid.");
+  if (run.status !== "settled") return err("not_settled", "Report the total first, so everyone knows what they owe.");
+  const want = itemKey(input.member);
+  const matches = run.members.filter((m) => m.userId !== run.organizerUserId && (itemKey(displayName(m.user)) === want || itemKey(m.user.email) === want));
+  if (matches.length !== 1)
+    return err(
+      matches.length ? "ambiguous" : "no_member",
+      `${matches.length ? "More than one" : "No"} member matches "${input.member}". Members: ${run.members.filter((m) => m.userId !== run.organizerUserId).map((m) => displayName(m.user)).join(", ")}.`,
+    );
+  const m = matches[0]!;
+  await db.update(runMembers).set({ paidAt: input.paid ? input.now : null, updatedAt: input.now }).where(eq(runMembers.id, m.id));
+  await logEvent(db, input.paid ? "run.member_paid" : "run.member_unpaid", { userId: input.userId, payload: { runId: run.id, memberId: m.userId } });
+  return { status: "ok", member: displayName(m.user), paid: input.paid, run: (await loadRun(db, run.id))! };
 }

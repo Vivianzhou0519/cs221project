@@ -15,6 +15,34 @@
       "when": 1796373733937,
       "tag": "0001_grocery_runs",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796430366890,
+      "tag": "0002_places",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796432312925,
+      "tag": "0003_nearby_alerts",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796432634659,
+      "tag": "0004_totals_page",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796432900629,
+      "tag": "0005_services",
+      "breakpoints": true
     }
   ]
 }

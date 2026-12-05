@@ -17,6 +17,9 @@ import {
   leaveRun,
   loadRun,
   logEvent,
+  markPaid,
+  NEARBY_METERS,
+  serviceOf,
   myRuns,
   reportTotal,
   startRun,
@@ -35,18 +38,21 @@ export interface RunToolContext {
 export const RUN_GUARD =
   "NEVER join, start, cancel or settle a run unless the user explicitly said yes to it in this conversation.";
 
-export const RUN_INSTRUCTIONS = `Pooled runs shared grocery orders ("runs"): people in the same building put their items into ONE Instacart order and split the delivery fee, service fee, tax and tip.
+export const RUN_INSTRUCTIONS = `Pooled runs shared delivery orders ("runs"): people in the same building put their items into ONE order (Instacart, Shipt, Uber Eats or another store) and split the delivery fee, service fee, tax and tip.
 
 When the user wants groceries or household items:
-1. Call my_runs and find_runs (their building is the default) to see open runs.
+1. Call my_runs and find_runs (it searches near the user's address by default) to see open runs.
 2. If a run fits, call join_run with their items. It returns needs_approval with a summary: show the summary as written, and only after a clear yes call join_run again with the same items and the approval_hash. To change items later, call join_run again with the full new list.
-3. If no run fits, offer to start one with start_run (ask which store and when it should close). The person who starts a run is the organizer: they place the Instacart order and pay up front, and the others pay them back.
+3. If no run fits, offer to start one with start_run (ask which service and store, and when it should close). The person who starts a run is the organizer: they place the order and pay up front, and the others pay them back.
 
 Placing the order (organizer, after the run closes, or when they say "place my Pooled order"):
 1. Call get_combined_order.
-2. If the Instacart connector is available, use it to add every line (name, total_qty) to the user's Instacart cart at the run's store. If it isn't, show the list so they can add the items themselves.
-3. Never check out for them: they review and pay on Instacart.
-4. After checkout, get each line's unit price and the total of delivery fee + service fee + tax + tip (from the Instacart cart or by asking), then call report_total. Pooled emails everyone what they owe.
+2. Follow the instructions get_combined_order returns for the run's service. For Instacart or Shipt, use that connector (if it's on) to add every line (name, total_qty) to the user's cart at the run's store; Uber Eats' connector can only search, so help them find the items and they add them in the app. If a connector isn't available, show the list so they can add the items themselves.
+3. Never check out for them: they review and pay on the service themselves.
+4. After checkout, get each line's unit price and the total of delivery fee + service fee + tax + tip (from the cart or receipt, or by asking), then call report_total. Pooled emails everyone what they owe, with a link to the run's totals page.
+5. When people pay the organizer back, call mark_paid so the totals page shows it.
+
+Each run has a private totals page (totals_page in run results) showing everyone's items and, once settled, who owes what. Share it only with people in the run.
 
 Only use runs, items, prices and amounts returned by these tools; never invent them. ${RUN_GUARD}`;
 
@@ -59,6 +65,15 @@ const itemSchema = z.object({
   note: z.string().max(200).optional().describe("Optional preference, e.g. 'any brand' or 'unsweetened'"),
 });
 
+/** What Claude should do with the combined list, given what the run's service's connector can do. */
+function orderingFor(run: RunView): string {
+  const svc = serviceOf(run);
+  if (svc.buildsCart) return `Use the ${svc.connector} connector to add each line (name, total_qty) to the user's ${svc.label} cart at ${run.store}.`;
+  if (svc.connector)
+    return `The ${svc.connector} connector can only search, not fill a cart: use it to find ${run.store} and each item, then give the user the list to add in the ${svc.label} app themselves.`;
+  return `Give the user this list to order from ${run.store} themselves.`;
+}
+
 export function presentRun(run: RunView, userId: string, publicUrl?: string) {
   const me = run.members.find((m) => m.userId === userId);
   const isOrganizer = run.organizerUserId === userId;
@@ -67,7 +82,7 @@ export function presentRun(run: RunView, userId: string, publicUrl?: string) {
       ? `Open until ${formatWhen(run.cutoffAt)}. Needs ${run.minMembers} people; has ${run.members.length}.`
       : run.status === "closed"
         ? isOrganizer
-          ? "Closed. You're the organizer: call get_combined_order and place the Instacart order, then report_total."
+          ? "Closed. You're the organizer: call get_combined_order and place the order, then report_total."
           : `Closed. ${displayName(run.organizer)} is placing the order; you'll get an email with what you owe.`
         : run.status === "settled"
           ? "Ordered and settled."
@@ -75,6 +90,7 @@ export function presentRun(run: RunView, userId: string, publicUrl?: string) {
   return {
     run: run.slug,
     store: run.store,
+    service: serviceOf(run).label,
     building: run.building,
     status: run.status,
     closes_at: run.cutoffAt.toISOString(),
@@ -89,6 +105,8 @@ export function presentRun(run: RunView, userId: string, publicUrl?: string) {
     your_items: me?.items ?? [],
     ...(me?.shareCents != null ? { you_owe: isOrganizer ? null : formatCents(me.shareCents), your_total: formatCents(me.shareCents) } : {}),
     status_page: publicUrl ? `${publicUrl}/r/${run.slug}` : null,
+    // Private page with everyone's items and, once settled, who owes what. Only for people in the run.
+    totals_page: publicUrl && run.totalsToken && (me || isOrganizer) ? `${publicUrl}/t/${run.totalsToken}` : null,
     next,
   };
 }
@@ -119,17 +137,21 @@ export function registerRunTools(server: McpServer, ctx: RunToolContext) {
 
   tool(
     "find_runs",
-    "List open grocery runs, by default for the user's building. Use before join_run or start_run.",
-    { building: z.string().max(100).optional().describe("Building or dorm; defaults to the user's") },
+    "List open grocery runs near the user (within about 400 m of their address, closest first), or for a named building. Use before join_run or start_run.",
+    {
+      building: z.string().max(100).optional().describe("Only to search a different building by name; omit to search near the user's own address"),
+      radius_m: z.number().int().min(50).max(5000).optional().describe("Search radius in meters (default 400)"),
+    },
     async (a) => {
       const u = await user();
+      const near = !a.building && u.lat != null && u.lng != null ? { lat: u.lat, lng: u.lng } : null;
       const building = a.building ?? u.building;
-      const list = await findOpenRuns(ctx.db, { building, now: now() });
+      const list = await findOpenRuns(ctx.db, { near, radiusM: a.radius_m, building, now: now() });
       return {
         status: "ok",
-        building: building ?? null,
-        runs: list.map((r) => presentRun(r, ctx.userId, ctx.publicUrl)),
-        ...(list.length ? {} : { note: "No open runs here. Offer to start one with start_run." }),
+        searched: near ? `within ${a.radius_m ?? NEARBY_METERS} m of ${u.building ?? "the user's address"}` : `building "${building ?? ""}"`,
+        runs: list.map((r) => ({ ...presentRun(r, ctx.userId, ctx.publicUrl), distance_m: r.distanceM })),
+        ...(list.length ? {} : { note: "No open runs nearby. Offer to start one with start_run." }),
       };
     },
     { readOnlyHint: true },
@@ -137,19 +159,31 @@ export function registerRunTools(server: McpServer, ctx: RunToolContext) {
 
   tool(
     "start_run",
-    `Start a grocery run. The user becomes the organizer: when it closes they place one Instacart order for everyone, pay up front, and get paid back. Confirm the store, building and closing time with the user first. ${RUN_GUARD}`,
+    `Start a run. The user becomes the organizer: when it closes they place one order for everyone (on Instacart, Shipt, Uber Eats or another store), pay up front, and get paid back. Pooled also emails people who live nearby (and haven't opted out) that the run is open and when it closes. Confirm the store, building and closing time with the user first. ${RUN_GUARD}`,
     {
-      store: z.string().min(1).max(60).describe("Store to order from on Instacart, e.g. Safeway, Costco, Trader Joe's"),
+      service: z.enum(["instacart", "shipt", "uber_eats", "other"]).default("instacart").describe("Where the order is placed. Instacart and Shipt: Claude can fill the cart. Uber Eats: Claude can only search, the organizer adds items in the app. other: any store, ordered by hand."),
+      store: z.string().min(1).max(60).describe("Store or restaurant, e.g. Safeway, Costco, Trader Joe's, or a restaurant for Uber Eats"),
       closes_at: z.string().datetime({ offset: true }).describe("When the run closes, ISO 8601 with timezone offset (e.g. 2026-12-05T18:00:00-08:00)"),
       building: z.string().max(100).optional().describe("Delivery building/dorm; defaults to the user's"),
       note: z.string().max(300).optional().describe("Anything members should know, e.g. 'pickup in the lounge'"),
     },
     async (a) => {
-      const r = await startRun(ctx.db, { userId: ctx.userId, store: a.store, building: a.building, cutoffAt: new Date(a.closes_at), note: a.note, now: now() });
+      const r = await startRun(ctx.db, {
+        userId: ctx.userId,
+        store: a.store,
+        service: a.service,
+        building: a.building,
+        cutoffAt: new Date(a.closes_at),
+        note: a.note,
+        now: now(),
+        notify: ctx.notify,
+        publicUrl: ctx.publicUrl,
+      });
       if (r.status !== "created") return r;
       return {
         status: "created",
         run: presentRun(r.run, ctx.userId, ctx.publicUrl),
+        neighbors_emailed: r.neighborsNotified,
         next: "Add the organizer's own items with join_run, and share the status page link with neighbors.",
       };
     },
@@ -217,7 +251,7 @@ export function registerRunTools(server: McpServer, ctx: RunToolContext) {
       const list = await myRuns(ctx.db, ctx.userId);
       return {
         status: "ok",
-        profile: { name: displayName(u), email: u.email, building: u.building, venmo: u.venmo },
+        profile: { name: displayName(u), email: u.email, building: u.building, venmo: u.venmo, nearby_emails: u.notifyNearby },
         runs: list.map((r) => presentRun(r, ctx.userId, ctx.publicUrl)),
       };
     },
@@ -226,7 +260,7 @@ export function registerRunTools(server: McpServer, ctx: RunToolContext) {
 
   tool(
     "get_combined_order",
-    "For the organizer: everyone's items merged into one shopping list (line_id, name, total_qty, notes, who wants what). After the run closes, add every line to the user's Instacart cart at the run's store with the Instacart connector.",
+    "For the organizer: everyone's items merged into one shopping list (line_id, name, total_qty, notes, who wants what). After the run closes, place the order on the run's service following the returned instructions (for Instacart or Shipt, add every line to the user's Instacart cart at the run's store with the Instacart connector.",
     { run: z.string().min(1) },
     async (a) => {
       const run = await loadRun(ctx.db, a.run);
@@ -241,7 +275,7 @@ export function registerRunTools(server: McpServer, ctx: RunToolContext) {
         status: "ok",
         ...base,
         instructions:
-          `Use the Instacart connector to add each line (name, total_qty) to the user's cart at ${run.store}. ` +
+          `${orderingFor(run)} ` +
           "Pick the closest match for vague items and tell the user which product you chose. Do not check out. " +
           "After the user checks out, call report_total with each line's unit price and the total fees + tax + tip.",
       };
@@ -251,14 +285,22 @@ export function registerRunTools(server: McpServer, ctx: RunToolContext) {
 
   tool(
     "report_total",
-    `For the organizer, after checking out on Instacart: report each line's unit price (cents) and the total of delivery fee + service fee + tax + tip (cents). Pooled works out each person's share (their items + an equal share of the fees) and emails them. ${RUN_GUARD}`,
+    `For the organizer, after checking out: report each line's unit price (cents) and the total of delivery fee + service fee + tax + tip (cents). Pooled works out each person's share (their items + an equal share of the fees) and emails them. ${RUN_GUARD}`,
     {
       run: z.string().min(1),
       line_prices: z.array(z.object({ line_id: z.string(), unit_price_cents: z.number().int().min(0).max(100_000) })).max(80),
       fees_cents: z.number().int().min(0).max(100_000).describe("Delivery fee + service fee + tax + tip, in cents"),
     },
     async (a) => {
-      const r = await reportTotal(ctx.db, { userId: ctx.userId, runRef: a.run, linePrices: a.line_prices, feesCents: a.fees_cents, now: now(), notify: ctx.notify });
+      const r = await reportTotal(ctx.db, {
+        userId: ctx.userId,
+        runRef: a.run,
+        linePrices: a.line_prices,
+        feesCents: a.fees_cents,
+        now: now(),
+        notify: ctx.notify,
+        publicUrl: ctx.publicUrl,
+      });
       if (r.status !== "settled") return r;
       return {
         status: "settled",
@@ -270,27 +312,53 @@ export function registerRunTools(server: McpServer, ctx: RunToolContext) {
           total: formatCents(s.total_cents),
         })),
         ...(r.unpriced.length ? { warning: `No price given for: ${r.unpriced.join(", ")} (counted as $0).` } : {}),
-        note: "Everyone except the organizer has been emailed what they owe.",
+        note: "Everyone except the organizer has been emailed what they owe, with a link to the totals page.",
+        totals_page: presentRun(r.run, ctx.userId, ctx.publicUrl).totals_page,
+      };
+    },
+  );
+
+  tool(
+    "mark_paid",
+    "For the organizer, after settling: mark a member as having paid them back (or undo it with paid=false). Shows on the run's totals page.",
+    {
+      run: z.string().min(1),
+      member: z.string().min(1).max(100).describe("The member's first name as shown in the run"),
+      paid: z.boolean().default(true),
+    },
+    async (a) => {
+      const r = await markPaid(ctx.db, { userId: ctx.userId, runRef: a.run, member: a.member, paid: a.paid, now: now() });
+      if (r.status !== "ok") return r;
+      const unpaid = r.run.members.filter((m) => m.userId !== r.run.organizerUserId && m.items.length && !m.paidAt).map((m) => displayName(m.user));
+      return {
+        status: "ok",
+        member: r.member,
+        paid: r.paid,
+        still_unpaid: unpaid,
+        totals_page: presentRun(r.run, ctx.userId, ctx.publicUrl).totals_page,
       };
     },
   );
 
   tool(
     "update_profile",
-    "Update the user's display name, building/dorm, or Venmo handle (shown to members so they can pay the organizer back).",
+    "Update the user's display name, building/dorm, Venmo handle (shown to members so they can pay the organizer back), or whether they get emails when a neighbor starts a run nearby.",
     {
       name: z.string().min(1).max(60).optional(),
       building: z.string().min(1).max(100).optional(),
       venmo: z.string().regex(/^@?[A-Za-z0-9_-]{2,30}$/).optional(),
+      nearby_emails: z.boolean().optional().describe("true = email me when a neighbor starts a run nearby"),
     },
     async (a) => {
-      const set: Partial<{ name: string; building: string; venmo: string }> = {};
+      const set: Partial<{ name: string; building: string; venmo: string; address: null; placeId: null; lat: null; lng: null; notifyNearby: boolean }> = {};
       if (a.name) set.name = a.name;
-      if (a.building) set.building = a.building;
+      if (a.nearby_emails !== undefined) set.notifyNearby = a.nearby_emails;
+      // A typed building name can't be located, so drop the old exact address with it.
+      if (a.building) Object.assign(set, { building: a.building, address: null, placeId: null, lat: null, lng: null });
       if (a.venmo) set.venmo = a.venmo.startsWith("@") ? a.venmo : `@${a.venmo}`;
       if (Object.keys(set).length) await ctx.db.update(users).set(set).where(eq(users.id, ctx.userId));
       const u = await user();
-      return { status: "ok", profile: { name: displayName(u), building: u.building, venmo: u.venmo } };
+      return { status: "ok", profile: { name: displayName(u), building: u.building, venmo: u.venmo, nearby_emails: u.notifyNearby } };
     },
   );
 }
