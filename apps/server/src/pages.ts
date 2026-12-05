@@ -34,7 +34,7 @@ label{display:block;font-weight:600;font-size:17px;margin:16px 0 6px}label span{
 input{width:100%;padding:12px 14px;border:1px solid var(--field-line);border-radius:12px;background:var(--field);color:var(--ink);font:inherit}
 input::placeholder{color:#5b6b72}input:focus{outline:2px solid var(--ink);outline-offset:1px}
 .btn{display:inline-block;width:100%;margin-top:22px;padding:14px 22px;border:0;border-radius:999px;background:var(--ink);color:#fff;font:inherit;font-weight:600;cursor:pointer;text-align:center;text-decoration:none}
-.btn:hover{background:#2a2a2a}.btn:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.btn:hover{background:#2a2a2a}.btn.danger{background:#9b2c1f}.btn.danger:hover{background:#7a2016}.btn:focus-visible{outline:3px solid #fff;outline-offset:2px}
 ol.steps{list-style:none;counter-reset:s;padding:0;margin:12px 0 0}
 ol.steps li{counter-increment:s;position:relative;padding:0 0 12px 40px}
 ol.steps li::before{content:counter(s);position:absolute;left:0;top:-6px;font-family:var(--serif);font-weight:700;font-size:32px;line-height:1}
@@ -42,11 +42,15 @@ ol.steps li::before{content:counter(s);position:absolute;left:0;top:-6px;font-fa
 .how-inner{background:var(--glass);border:1px solid var(--glass-line);border-radius:30px;-webkit-backdrop-filter:blur(20px) saturate(1.25);backdrop-filter:blur(20px) saturate(1.25);padding:clamp(28px,4vw,56px);box-shadow:0 24px 70px rgba(0,70,100,.18)}
 .how h2{font-size:clamp(40px,4.2vw,60px)}
 .how .lead{font-size:19px}
-.how ol{list-style:none;counter-reset:h;padding:0;margin:clamp(24px,4vh,36px) 0 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(14px,1.6vw,22px)}
+.how ol{list-style:none;counter-reset:h;padding:0;margin:clamp(24px,4vh,36px) 0 0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:clamp(12px,1.4vw,20px)}
 .how li{counter-increment:h;background:rgba(255,255,255,.42);border:1px solid rgba(255,255,255,.75);border-radius:22px;padding:22px 22px 24px;font-size:18px;line-height:1.45}
 .how li::before{content:counter(h);display:block;font-family:var(--serif);font-weight:700;font-size:clamp(48px,4.6vw,68px);line-height:.85;margin-bottom:14px}
 .how li b{display:block;font-family:var(--serif);font-weight:700;font-size:26px;line-height:1.1;margin-bottom:6px}
 .how + .how{padding-top:0}
+.prompt{margin-top:10px;display:flex;gap:8px;align-items:stretch}
+.prompt span{flex:1;min-width:0;padding:14px 16px;border-radius:14px;background:rgba(255,255,255,.75);border:1px solid var(--field-line);font-size:18px;line-height:1.4;word-break:break-word}
+.twostep{margin:14px 0 4px;padding-left:22px}.twostep li{margin:4px 0}
+details{margin-top:22px}summary{cursor:pointer;font-weight:600}details ol{margin-top:6px}
 .instr-head{display:flex;gap:16px;align-items:flex-end;justify-content:space-between;flex-wrap:wrap}
 .instr-head .btn{width:auto;margin:0;padding:10px 22px}
 .instr{margin:22px 0 0;padding:22px 24px;white-space:pre-wrap;word-wrap:break-word;font:17px/1.55 "EB Garamond",Garamond,Georgia,serif;background:rgba(255,255,255,.42);border:1px solid rgba(255,255,255,.75);border-radius:22px;max-height:520px;overflow:auto}
@@ -77,7 +81,8 @@ gmp-place-autocomplete{display:block;width:100%;color-scheme:light;background:va
 label.check{display:flex;gap:10px;align-items:flex-start;font-weight:400;font-size:17px;margin:18px 0 0;cursor:pointer}
 label.check input{width:18px;height:18px;margin:4px 0 0;flex:none;accent-color:var(--ink)}
 a{color:inherit}code{font-family:inherit;font-weight:600;background:var(--field);padding:1px 6px;border-radius:6px}
-@media (max-width:1100px){.how ol{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:1180px){.how ol{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:860px){.how ol{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:900px){.wrap{grid-template-columns:1fr;align-items:start;min-height:auto}.hero{padding-top:0}.logo{width:min(66%,380px)}.tagline{margin-left:0}}
 @media (max-width:560px){.how ol{grid-template-columns:1fr}}
 `;
@@ -105,11 +110,12 @@ function hero(tagline = "Split the grocery run with your whole building.") {
 }
 
 const HOW_IT_WORKS = `<section class="how" aria-labelledby="how"><div class="how-inner"><h2 id="how">How it works</h2>
-<p class="lead">One shared delivery order for your building, from Instacart, Shipt or Uber Eats, coordinated by Claude.</p><ol>
-<li><b>Ask Claude</b>Say what groceries you need. Claude finds an open run for your building, or starts one.</li>
-<li><b>Say yes</b>Claude shows exactly what you're agreeing to, and only adds your items after you approve.</li>
-<li><b>One order</b>At the cutoff, the organizer places a single order, and Claude fills the cart where it can. They check out and pay.</li>
-<li><b>Settle up</b>Pooled emails everyone what they owe: their items plus an equal share of the fees.</li></ol></div></section>`;
+<p class="lead">A <b>run</b> is one shared delivery order for people who live near each other. Everyone adds their own items before a cutoff time, one person places the order, and the delivery fee, service fee and tip get split.</p><ol>
+<li><b>Someone starts a run</b>They tell Claude what they need. If there's no run nearby, Claude starts one: they pick the store (Instacart, Shipt or Uber Eats) and a cutoff time, like tonight at 8pm.</li>
+<li><b>Neighbors hear about it</b>Pooled emails people who live within a few minutes' walk (about 400 m) that a run is open, where it's from, and when it closes.</li>
+<li><b>Everyone adds items</b>Until the cutoff, anyone nearby tells their own Claude what they want. Claude shows exactly what they're agreeing to and only adds their items after they say yes.</li>
+<li><b>One order at the cutoff</b>When the cutoff hits, the person who started the run places one order for everyone. Claude fills the cart; they check out and pay.</li>
+<li><b>Everyone settles up</b>Pooled works out what each person owes (their items plus an equal share of the fees and tip), emails it, and keeps a totals page for the run.</li></ol></div></section>`;
 
 /** The exact instructions Pooled's connector gives Claude, shown so people can see (or reuse) them. */
 const CLAUDE_INSTRUCTIONS = `<section class="how" aria-labelledby="claude-instr"><div class="how-inner">
@@ -123,7 +129,7 @@ export function signupPage(error?: string, mapsKey?: string) {
     "Pooled · shared grocery runs",
     hero(),
     `<h1>Get started</h1>
-<p class="lead">Sign up, then add your Pooled link to Claude.</p>
+<p class="lead">Two steps:</p><ol class="twostep"><li>Sign up here. It takes a minute.</li><li>Copy one line into Claude, and it walks you through the rest.</li></ol>
 ${error ? `<p class="warn" role="alert">${esc(error)}</p>` : ""}
 <form method="post" action="/signup">
 <label for="email">Email <span>for run updates and what you owe</span></label><input id="email" name="email" type="email" required autocomplete="email">
@@ -131,7 +137,7 @@ ${error ? `<p class="warn" role="alert">${esc(error)}</p>` : ""}
 <label for="building">${mapsKey ? "Address" : "Building or dorm"} <span>where orders get delivered</span></label><input id="building" name="building" required maxlength="100" placeholder="e.g. Wilbur Hall">
 <div id="place-box"></div><p class="picked" id="picked" hidden></p>
 <input type="hidden" name="address" id="address"><input type="hidden" name="lat" id="lat"><input type="hidden" name="lng" id="lng"><input type="hidden" name="place_id" id="place_id">
-<label for="venmo">Venmo <span>optional, so people can pay you back</span></label><input id="venmo" name="venmo" maxlength="31" placeholder="@your-handle">
+<label for="venmo">Venmo <span>so people can pay you back</span></label><input id="venmo" name="venmo" required maxlength="31" pattern="@?[A-Za-z0-9_\-]{2,30}" title="Your Venmo handle, like @your-handle" placeholder="@your-handle">
 <label class="check"><input type="checkbox" name="notify_nearby" value="1" checked> Email me when a neighbor starts a run nearby. You can turn this off anytime.</label>
 <button class="btn" type="submit">Get my link</button></form>${mapsKey ? placesScript(mapsKey) : ""}`,
     HOW_IT_WORKS + CLAUDE_INSTRUCTIONS,
@@ -174,19 +180,47 @@ window.initPlaces = async function () {
 </script><script async src="https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&loading=async&libraries=places&callback=initPlaces"></script>`;
 }
 
-export function linkPage(link: string, name: string) {
+export function linkPage(link: string, name: string, setupUrl: string) {
+  const prompt = `Help me set up Pooled, a shared grocery delivery service. My setup page: ${setupUrl}`;
+  const copy = (id: string) => `navigator.clipboard.writeText(document.getElementById('${id}').textContent).then(()=>{this.textContent='Copied'})`;
   return layout(
-    "Your Pooled link",
-    hero(`You're set, ${name}.`),
-    `<h1>Your connector link</h1>
-<p class="lead">It works like a password, so keep it to yourself.</p>
-<div class="linkbox"><span class="link" id="link">${esc(link)}</span><button class="btn copy" type="button" onclick="navigator.clipboard.writeText(document.getElementById('link').textContent).then(()=>{this.textContent='Copied'})">Copy</button></div>
-<h2>Add it to Claude</h2><ol class="steps">
+    "You're getting started",
+    hero(`Welcome, ${name}.`),
+    `<h1>You're getting started</h1>
+<p class="lead">You're signed up. One step left: copy this into Claude.</p>
+<div class="prompt"><span id="prompt">${esc(prompt)}</span><button class="btn copy" type="button" onclick="${copy("prompt")}">Copy</button></div>
+<p class="lead">Claude reads your private setup page and walks you through adding Pooled. In regular Claude, adding a connector takes a couple of clicks from you. In Claude Code, Claude can set it up for you.</p>
+<details><summary>Or set it up yourself</summary><ol class="steps">
 <li>In Claude, open <b>Customize → Connectors</b>, click <b>+</b>, then <b>Add custom connector</b>.</li>
-<li>Name it <b>Pooled</b>, paste the link as the URL, and add it.</li>
-<li>If you'll organize runs, also connect the service you'll order from, like <b>Instacart</b>, <b>Shipt</b> or <b>Uber Eats</b>, from the connector directory.</li>
-<li>Try: <i>"I need oat milk, eggs and a 12-pack of La Croix. Is there a Pooled run in my building?"</i></li></ol>
-<p class="foot">Lost the link? Sign up again with the same email to get a new one.</p>`,
+<li>Name it <b>Pooled</b> and paste this as the URL:<div class="linkbox"><span class="link" id="link">${esc(link)}</span><button class="btn copy" type="button" onclick="${copy("link")}">Copy</button></div></li>
+<li>If you'll start runs, also connect <b>Instacart</b>, <b>Shipt</b> or <b>Uber Eats</b> from the connector directory.</li>
+<li>Try: <i>"I need oat milk and eggs. Is there a Pooled run near me?"</i></li></ol></details>
+<p class="foot">Your links work like a password, so keep them to yourself. We also emailed them to you.</p>`,
+    HOW_IT_WORKS + CLAUDE_INSTRUCTIONS,
+  );
+}
+
+/**
+ * Personal setup page, written for the person and for Claude reading it on their behalf:
+ * how to add the connector (with their link), then how Pooled works. Private: holds their key.
+ */
+export function setupPage(name: string, link: string, deleteUrl: string) {
+  return pageShell(
+    "Set up Pooled",
+    `<a href="/" aria-label="Pooled home"><img class="logo" src="/static/logo.svg" alt="Pooled" width="608" height="245"></a>
+<section class="glass"><h1>Set up Pooled</h1>
+<p class="lead">Setup page for ${esc(name)}. Pooled lets neighbors share one grocery or food delivery order and split the fees, through Claude. This page is private: the connector URL below works like a password.</p>
+<h2>1. Add the Pooled connector</h2><ol class="steps">
+<li><b>In Claude (claude.ai or the desktop app):</b> open <b>Customize → Connectors</b>, click <b>+</b>, then <b>Add custom connector</b>. Name it <b>Pooled</b>, use the URL below, leave the OAuth fields empty, and click <b>Add</b>.</li>
+<li><b>In Claude Code:</b> run <code>claude mcp add --transport http pooled ${esc(link)}</code></li></ol>
+<p>Connector URL:</p><div class="linkbox"><span class="link">${esc(link)}</span></div>
+<h2>2. If you'll start runs, connect a store</h2>
+<p>From Claude's connector directory, connect <b>Instacart</b> or <b>Shipt</b> (Claude can fill the cart), or <b>Uber Eats</b> (Claude can search; you add items in the app). Joining someone else's run doesn't need a store connector.</p>
+<h2>3. Try it</h2>
+<p><i>"I need oat milk and eggs. Is there a Pooled run near me?"</i> or <i>"Start a Pooled run at Safeway closing tonight at 8."</i></p>
+<h2>How Claude uses Pooled</h2>
+<pre class="instr">${esc(RUN_INSTRUCTIONS)}</pre>
+<p class="note">Want to leave Pooled? You can <a href="${esc(deleteUrl)}">delete your account</a>, or ask Claude to delete it for you.</p></section>`,
   );
 }
 
@@ -302,4 +336,31 @@ ${lines
     ? `<p class="note">Prices are what the store charged at checkout. Delivery fee, service fee, tax and tip are split equally between the ${run.members.filter((m) => m.items.length || m.userId === run.organizerUserId).length} people in the run.</p>`
     : "";
   return pageShell(`${run.store} run · ${run.building}`, `${head}${body}${order}${foot}</section>`);
+}
+
+/** Confirm before deleting: lists exactly what will happen, or why it can't happen yet. */
+export function deleteConfirmPage(name: string, lines: string[], blocked: string | null, action: string) {
+  return pageShell(
+    "Delete your Pooled account",
+    `<a href="/" aria-label="Pooled home"><img class="logo" src="/static/logo.svg" alt="Pooled" width="608" height="245"></a>
+<section class="glass"><h1>Delete your account</h1>
+<p class="lead">Account for ${esc(name)}.</p>
+${
+  blocked
+    ? `<p class="warn" role="alert">${esc(blocked)}</p>`
+    : `<h2>What happens</h2><ul class="twostep">${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>
+<form method="post" action="${esc(action)}"><button class="btn danger" type="submit">Delete my account</button></form>`
+}
+<p class="note"><a href="/">Keep my account and go back</a></p></section>`,
+  );
+}
+
+export function deletedPage() {
+  return pageShell(
+    "Account deleted",
+    `<a href="/" aria-label="Pooled home"><img class="logo" src="/static/logo.svg" alt="Pooled" width="608" height="245"></a>
+<section class="glass"><h1>Your account is deleted</h1>
+<p class="lead">Your details are erased and your Claude connector link no longer works. You can remove the Pooled connector from Claude under Customize → Connectors. We've sent a confirmation email.</p>
+<a class="btn" href="/">Back to Pooled</a></section>`,
+  );
 }

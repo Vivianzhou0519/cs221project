@@ -10,3 +10,4 @@ export * from "./match";
 export * from "./requests";
 export * from "./auth";
 export * from "./runs";
+export * from "./account";

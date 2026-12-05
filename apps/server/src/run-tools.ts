@@ -19,6 +19,9 @@ import {
   logEvent,
   markPaid,
   NEARBY_METERS,
+  previewDeletion,
+  deleteAccount,
+  describeDeletion,
   serviceOf,
   myRuns,
   reportTotal,
@@ -53,6 +56,8 @@ Placing the order (organizer, after the run closes, or when they say "place my P
 5. When people pay the organizer back, call mark_paid so the totals page shows it.
 
 Each run has a private totals page (totals_page in run results) showing everyone's items and, once settled, who owes what. Share it only with people in the run.
+
+If the user asks to leave Pooled or delete their account, call delete_account without confirm, show what will happen, and only call it again with confirm: true after a clear yes.
 
 Only use runs, items, prices and amounts returned by these tools; never invent them. ${RUN_GUARD}`;
 
@@ -360,6 +365,29 @@ export function registerRunTools(server: McpServer, ctx: RunToolContext) {
       const u = await user();
       return { status: "ok", profile: { name: displayName(u), building: u.building, venmo: u.venmo, nearby_emails: u.notifyNearby } };
     },
+  );
+
+  tool(
+    "delete_account",
+    `Delete the user's Pooled account. Call without confirm first: it returns what will happen (runs left or canceled, data erased). Show that to the user, and only after their explicit yes call again with confirm: true. ${RUN_GUARD} Never delete an account unless the user asked to in this conversation.`,
+    { confirm: z.boolean().optional().describe("true only after the user explicitly confirmed deleting their account") },
+    async (a) => {
+      const preview = await previewDeletion(ctx.db, ctx.userId);
+      if (!preview) return { status: "error", code: "no_user", message: "This account doesn't exist." };
+      if (preview.blockers.length && !a.confirm)
+        return {
+          status: "blocked",
+          message: `You're organizing a run that has closed but isn't settled (${preview.blockers.map((b) => `${b.store}, ${b.run}`).join("; ")}). Report the total first, then delete your account.`,
+        };
+      if (!a.confirm) return { status: "needs_confirmation", what_happens: describeDeletion(preview) };
+      const r = await deleteAccount(ctx.db, { userId: ctx.userId, now: now(), notify: ctx.notify });
+      if (r.status !== "deleted") return r;
+      return {
+        status: "deleted",
+        note: "The account is deleted and this connector link no longer works. Suggest the user remove the Pooled connector under Customize → Connectors.",
+      };
+    },
+    { destructiveHint: true },
   );
 }
 

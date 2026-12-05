@@ -17,10 +17,10 @@ import { fileURLToPath } from "node:url";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { eq } from "drizzle-orm";
 import { createDb, isMain, loadEnv, runMigrations, runs, users, type Db } from "@pooled/db";
-import { closeDueRuns, createApiKey, loadRun, remindDueRuns, userForApiKey, type Notifier } from "@pooled/core";
+import { closeDueRuns, createApiKey, deleteAccount, describeDeletion, displayName, loadRun, previewDeletion, remindDueRuns, userForApiKey, type Notifier } from "@pooled/core";
 import { demoRun } from "./demo";
 import { createNotifier } from "./email";
-import { checkEmailPage, errorPage, linkPage, notFoundPage, runPage, signupPage, totalsPage, unsubscribedPage } from "./pages";
+import { checkEmailPage, deleteConfirmPage, deletedPage, errorPage, linkPage, notFoundPage, runPage, setupPage, signupPage, totalsPage, unsubscribedPage } from "./pages";
 import { createRunServer } from "./run-tools";
 
 export { esc } from "./pages";
@@ -35,6 +35,8 @@ export interface AppOptions {
 }
 
 const MAX_BODY = 1_000_000;
+/** Private pages (setup links, totals) ask search engines and link previews not to keep them. */
+const PRIVATE = { "X-Robots-Tag": "noindex, nofollow, noarchive", "Referrer-Policy": "no-referrer" };
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), "../public");
 const STATIC: Record<string, string> = { "pool.mp4": "video/mp4", "poster.jpg": "image/jpeg", "logo.svg": "image/svg+xml" };
 
@@ -54,8 +56,8 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-function send(res: ServerResponse, status: number, body: string, type = "text/html; charset=utf-8") {
-  res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+function send(res: ServerResponse, status: number, body: string, type = "text/html; charset=utf-8", extra: Record<string, string> = {}) {
+  res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...extra });
   res.end(body);
 }
 
@@ -125,8 +127,9 @@ export function createApp(opts: AppOptions) {
     const fail = (msg: string) => send(res, 400, signupPage(msg, opts.mapsKey));
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) return fail("Please enter a valid email.");
     if (!name || !building) return fail(opts.mapsKey ? "Please fill in your name and pick your address from the list." : "Please fill in your name and building.");
-    if (venmo && !/^@?[A-Za-z0-9_-]{2,30}$/.test(venmo)) return fail("That Venmo handle doesn't look right.");
-    if (venmo && !venmo.startsWith("@")) venmo = `@${venmo}`;
+    if (!venmo) return fail("Please add your Venmo handle, so people can pay you back.");
+    if (!/^@?[A-Za-z0-9_-]{2,30}$/.test(venmo)) return fail("That Venmo handle doesn't look right.");
+    if (!venmo.startsWith("@")) venmo = `@${venmo}`;
     // Exact location from Google Places (optional: absent when the lookup didn't load).
     const lat = Number(form.get("lat")), lng = Number(form.get("lng"));
     const hasPoint = form.get("lat") && form.get("lng") && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
@@ -141,15 +144,21 @@ export function createApp(opts: AppOptions) {
     const user = existing
       ? opts.notify.live
         ? existing
-        : (await opts.db.update(users).set({ name, building, ...place, notifyNearby, ...(venmo ? { venmo } : {}) }).where(eq(users.id, existing.id)).returning())[0]!
-      : (await opts.db.insert(users).values({ email, name, building, ...place, notifyNearby, venmo: venmo || null }).returning())[0]!;
+        : (await opts.db.update(users).set({ name, building, ...place, notifyNearby, venmo }).where(eq(users.id, existing.id)).returning())[0]!
+      : (await opts.db.insert(users).values({ email, name, building, ...place, notifyNearby, venmo }).returning())[0]!;
     const key = await createApiKey(opts.db, user.id, "web signup");
     const link = `${baseUrl(req)}/mcp/${key}`;
+    const setupUrl = `${baseUrl(req)}/setup/${key}`;
     try {
       await opts.notify.send({
         to: email,
-        subject: "Your Pooled connector link",
-        text: `Hi ${name},\n\nHere's your personal Pooled link. Add it in Claude under Customize → Connectors → + → Add custom connector:\n\n${link}\n\nKeep it private: it works like a password.`,
+        subject: "Get started with Pooled",
+        text:
+          `Hi ${name},\n\nYou're signed up for Pooled. One step left: copy this line into Claude:\n\n` +
+          `Help me set up Pooled, a shared grocery delivery service. My setup page: ${setupUrl}\n\n` +
+          `Claude reads your setup page and walks you through adding Pooled.\n\n` +
+          `Prefer to do it yourself? In Claude, open Customize → Connectors → + → Add custom connector, name it Pooled, and use this URL:\n${link}\n\n` +
+          `Keep both links private: they work like a password.`,
       });
     } catch (e) {
       console.error("[pooled] signup email failed:", e);
@@ -157,7 +166,7 @@ export function createApp(opts: AppOptions) {
     // An existing account only gets its new link by email when email delivery is live, so
     // typing someone else's address on this page doesn't hand over their account.
     if (existing && opts.notify.live) return send(res, 200, checkEmailPage(email));
-    return send(res, 200, linkPage(link, name));
+    return send(res, 200, linkPage(link, name, setupUrl));
   }
 
   return async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -176,12 +185,33 @@ export function createApp(opts: AppOptions) {
       if (path === "/demo/totals" && req.method === "GET") return send(res, 200, totalsPage(demoRun("settled")));
       if (path === "/demo/totals-before" && req.method === "GET") return send(res, 200, totalsPage(demoRun("open")));
       if (path === "/demo/run" && req.method === "GET") return send(res, 200, runPage(demoRun("open"), baseUrl(req)));
+      const setup = path.match(/^\/setup\/([A-Za-z0-9_-]{10,100})$/);
+      if (setup && req.method === "GET") {
+        const user = await userForApiKey(opts.db, setup[1]);
+        if (!user) return send(res, 404, notFoundPage("Setup link not found", "Sign up again with your email to get a new one."));
+        return send(res, 200, setupPage(displayName(user), `${baseUrl(req)}/mcp/${setup[1]}`, `${baseUrl(req)}/setup/${setup[1]}/delete`), undefined, PRIVATE);
+      }
+      const del = path.match(/^\/setup\/([A-Za-z0-9_-]{10,100})\/delete$/);
+      if (del && (req.method === "GET" || req.method === "POST")) {
+        const user = await userForApiKey(opts.db, del[1]);
+        if (!user) return send(res, 404, notFoundPage("Link not found", "This account may already be deleted."), undefined, PRIVATE);
+        if (req.method === "GET") {
+          const p = (await previewDeletion(opts.db, user.id))!;
+          const blocked = p.blockers.length
+            ? `You're organizing a run that has closed but isn't settled (${p.blockers.map((b) => b.store).join(", ")}). People are waiting on that order: report the total through Claude first, then delete your account.`
+            : null;
+          return send(res, 200, deleteConfirmPage(displayName(user), describeDeletion(p), blocked, path), undefined, PRIVATE);
+        }
+        const r = await deleteAccount(opts.db, { userId: user.id, now: now(), notify: opts.notify });
+        if (r.status !== "deleted") return send(res, 409, deleteConfirmPage(displayName(user), [], r.message, path), undefined, PRIVATE);
+        return send(res, 200, deletedPage(), undefined, PRIVATE);
+      }
       const totals = path.match(/^\/t\/([A-Za-z0-9_-]{16,64})$/);
       if (totals && req.method === "GET") {
         const [row] = await opts.db.select({ id: runs.id }).from(runs).where(eq(runs.totalsToken, totals[1]!));
         const run = row ? await loadRun(opts.db, row.id) : null;
         if (!run) return send(res, 404, notFoundPage("No run here", "This totals link isn't valid. Ask Claude for your run's link."));
-        return send(res, 200, totalsPage(run));
+        return send(res, 200, totalsPage(run), undefined, PRIVATE);
       }
       const unsub = path.match(/^\/unsubscribe\/([A-Za-z0-9_-]{10,80})$/);
       if (unsub && req.method === "GET") {

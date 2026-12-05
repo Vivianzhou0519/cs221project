@@ -5,16 +5,18 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { events, runs, users } from "@pooled/db";
+import { apiKeys, events, runMembers, runs, users } from "@pooled/db";
 import {
   closeDueRuns,
   combinedOrder,
   createApiKey,
   distanceMeters,
   findOpenRuns,
+  deleteAccount,
   joinRun,
   loadRun,
   markPaid,
+  previewDeletion,
   normalizeItems,
   remindDueRuns,
   reportTotal,
@@ -239,6 +241,45 @@ describe("telling neighbors about a new run", () => {
   });
 });
 
+describe("deleting an account", () => {
+  it("cancels open runs they organize, leaves the rest, keeps past runs anonymous, and erases their details", async () => {
+    // Ben's open run that Ana joined, and Ana's own open run that Cam joined.
+    const bens = await startRun(db, { userId: ben, store: "Costco", cutoffAt: new Date(NOW.getTime() + 3 * HOUR), now: NOW });
+    if (bens.status !== "created") throw new Error("setup");
+    await join(ana, bens.run.slug, [{ name: "Rice", qty: 1 }]);
+    const anas = await newRun();
+    await join(cam, anas.slug, [{ name: "Eggs", qty: 1 }]);
+    const key = await createApiKey(db, ana);
+
+    const preview = (await previewDeletion(db, ana))!;
+    expect(preview.leaves.map((l) => l.run)).toEqual([bens.run.slug]);
+    expect(preview.cancels).toEqual([expect.objectContaining({ run: anas.slug, others: 1 })]);
+
+    const r = await deleteAccount(db, { userId: ana, now: NOW, notify: outbox });
+    expect(r.status).toBe("deleted");
+    expect(outbox.to("ana@stanford.edu").at(-1)!.subject).toBe("Your Pooled account was deleted");
+    expect(outbox.to("cam@stanford.edu").at(-1)!.subject).toMatch(/^Canceled/);
+
+    const [gone] = await db.select().from(users).where(eq(users.id, ana));
+    expect(gone).toMatchObject({ name: "Deleted user", venmo: null, address: null, lat: null, building: null, notifyNearby: false });
+    expect(gone!.email).toMatch(/@deleted\.invalid$/);
+    expect((await db.select().from(apiKeys).where(eq(apiKeys.userId, ana))).every((k) => k.revokedAt)).toBe(true);
+    expect((await loadRun(db, anas.id))!.status).toBe("canceled");
+    expect((await loadRun(db, bens.run.id))!.members.map((m) => m.userId)).toEqual([ben]);
+    void key;
+  });
+
+  it("refuses while they organize a closed run that isn't settled yet", async () => {
+    const run = await newRun();
+    await join(ana, run.slug, [{ name: "Eggs", qty: 1 }]);
+    await join(ben, run.slug, [{ name: "Milk", qty: 1 }]);
+    await closeDueRuns(db, { now: new Date(NOW.getTime() + 4 * HOUR), notify: outbox });
+    expect(await deleteAccount(db, { userId: ana, now: NOW })).toMatchObject({ status: "error", code: "unsettled_run" });
+    expect((await db.select().from(users).where(eq(users.id, ana)))[0]!.name).toBe("Ana");
+    void runMembers;
+  });
+});
+
 describe("MCP run tools", () => {
   async function client(userId: string) {
     const server = createRunServer({ db, userId, notify: outbox, publicUrl: "https://pooled.test", now: () => NOW });
@@ -315,17 +356,57 @@ describe("HTTP app", () => {
     const c = new Client({ name: "test", version: "0" });
     await c.connect(new StreamableHTTPClientTransport(new URL(link!)));
     const tools = (await c.listTools()).tools.map((t) => t.name).sort();
-    expect(tools).toEqual(["cancel_run", "find_runs", "get_combined_order", "join_run", "leave_run", "mark_paid", "my_runs", "report_total", "start_run", "update_profile"]);
+    expect(tools).toEqual(["cancel_run", "delete_account", "find_runs", "get_combined_order", "join_run", "leave_run", "mark_paid", "my_runs", "report_total", "start_run", "update_profile"]);
     const mine = (await c.callTool({ name: "my_runs", arguments: {} })) as { content: { text: string }[] };
     expect(JSON.parse(mine.content[0]!.text).profile).toMatchObject({ name: "Taylor", building: "Toyon Hall" });
     await c.close();
+  });
+
+  it("requires every field, including Venmo", async () => {
+    const res = await fetch(`${base}/signup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ email: "novenmo@stanford.edu", name: "Ola", building: "Toyon Hall" }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("Please add your Venmo handle");
+    expect(await db.select().from(users).where(eq(users.email, "novenmo@stanford.edu"))).toHaveLength(0);
+    expect(await (await fetch(`${base}/`)).text()).toMatch(/name="venmo" required/);
+  });
+
+  it("after sign-up, gives a one-line Claude prompt pointing at a private setup page", async () => {
+    const home = await (await fetch(`${base}/`)).text();
+    expect(home).toContain("Copy one line into Claude");
+    expect(home).toContain("Neighbors hear about it");
+
+    const html = await (
+      await fetch(`${base}/signup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ email: "new@stanford.edu", name: "Nia", building: "Toyon Hall", venmo: "nia-n" }),
+      })
+    ).text();
+    expect(html).toContain("You're getting started");
+    const setupUrl = html.match(/(http:\/\/127\.0\.0\.1:\d+\/setup\/pk_[A-Za-z0-9_-]+)/)?.[1];
+    expect(setupUrl).toBeTruthy();
+    expect(html).toContain(`Help me set up Pooled, a shared grocery delivery service. My setup page: ${setupUrl}`);
+    expect(outbox.to("new@stanford.edu")[0]!.text).toContain(setupUrl!);
+
+    const setup = await fetch(setupUrl!);
+    expect(setup.headers.get("x-robots-tag")).toContain("noindex");
+    const page = await setup.text();
+    expect(page).toContain("Setup page for Nia");
+    expect(page).toContain(setupUrl!.replace("/setup/", "/mcp/"));
+    expect(page).toContain("claude mcp add --transport http pooled");
+    expect(page).toContain("Pooled runs shared delivery orders");
+    expect((await fetch(`${base}/setup/pk_notarealkey123`)).status).toBe(404);
   });
 
   it("stores the exact address and coordinates picked from the address lookup", async () => {
     await fetch(`${base}/signup`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ email: "dee@stanford.edu", name: "Dee", building: "Wilbur Hall", address: "658 Escondido Rd, Stanford, CA 94305, USA", lat: "37.4241", lng: "-122.1626", place_id: "ChIJtest" }),
+      body: new URLSearchParams({ email: "dee@stanford.edu", name: "Dee", building: "Wilbur Hall", venmo: "dee-d", address: "658 Escondido Rd, Stanford, CA 94305, USA", lat: "37.4241", lng: "-122.1626", place_id: "ChIJtest" }),
     });
     const [dee] = await db.select().from(users).where(eq(users.email, "dee@stanford.edu"));
     expect(dee).toMatchObject({ building: "Wilbur Hall", address: "658 Escondido Rd, Stanford, CA 94305, USA", lat: 37.4241, lng: -122.1626, placeId: "ChIJtest" });
@@ -336,7 +417,7 @@ describe("HTTP app", () => {
       fetch(`${base}/signup`, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ email, name: "X", building: "Wilbur Hall", ...extra }),
+        body: new URLSearchParams({ email, name: "X", building: "Wilbur Hall", venmo: "x-x", ...extra }),
       });
     await signup("yes@stanford.edu", { notify_nearby: "1" });
     await signup("no@stanford.edu", {});
@@ -388,6 +469,18 @@ describe("HTTP app", () => {
     expect(html).toMatch(/Cam[\s\S]*\$9\.50[\s\S]*Owes Ana/);
     expect(html).not.toContain("@stanford.edu");
     expect((await fetch(`${base}/t/not-a-real-totals-token`)).status).toBe(404);
+  });
+
+  it("lets someone delete their account from their setup page, after confirming", async () => {
+    const key = await createApiKey(db, ben);
+    const page = await (await fetch(`${base}/setup/${key}/delete`)).text();
+    expect(page).toContain("What happens");
+    expect(page).toContain("Your email, name, address and Venmo are erased");
+    const done = await fetch(`${base}/setup/${key}/delete`, { method: "POST" });
+    expect(done.status).toBe(200);
+    expect(await done.text()).toContain("Your account is deleted");
+    expect((await fetch(`${base}/mcp/${key}`, { method: "POST", body: "{}" })).status).toBe(401);
+    expect((await fetch(`${base}/setup/${key}`)).status).toBe(404);
   });
 
   it("rejects a bad link and shows a run's public status page", async () => {
